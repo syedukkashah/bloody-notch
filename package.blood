@@ -8,7 +8,7 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "image", source: .Blood }
     ]
-    // The Windows calls in win32.blood, song.blood and theme.blood.
+    // The Windows calls in win32.blood, song.blood, theme.blood and glass.blood.
     ffi: Ffi {
         symbols: [
             "FindWindowExW", "GetWindowTextW", "GetWindowThreadProcessId", "PostMessageW",
@@ -16,7 +16,8 @@ Package {
             "RoInitialize", "RoGetActivationFactory", "WindowsCreateString", "WindowsDeleteString",
             "WindowsGetStringRawBuffer", "CreateStreamOverRandomAccessStream", "memcpy", "@indirect",
             "SystemParametersInfoW", "GetSysColor", "GetAsyncKeyState", "WindowFromPoint",
-            "GetAncestor", "GetClassNameW",
+            "GetAncestor", "GetClassNameW", "GetCurrentProcessId", "GetModuleHandleW", "GetProcAddress",
+            "LocalAlloc", "LocalFree", "RtlMoveMemory", "DwmSetWindowAttribute",
         ]
         windows: Link { libs: ["runtimeobject", "shcore"] }
     }

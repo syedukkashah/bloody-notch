@@ -1,0 +1,8 @@
+namespace blotch
+
+test "the look survives saving, and bad settings give the default" {
+    assert Look.parse(std.bytes.of_str(Look.Glass.to_json()).view_of()) == Look.Glass
+    assert Look.parse(std.bytes.of_str(Look.Adaptive.to_json()).view_of()) == Look.Adaptive
+    assert Look.parse("") == Look.Adaptive
+    assert Look.parse("{\"look\": 3}") == Look.Adaptive
+}

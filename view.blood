@@ -18,6 +18,10 @@ const CLOSING_MS: i64 = 450
 const ICON_FACE: u8 = ui.FACE_USER
 const TEXT_FACE: u8 = ui.FACE_USER + 1
 const BOLD_FACE: u8 = ui.FACE_USER + 2
+/// How far a glass window reaches above the screen, which hides its rounded upper corners.
+const LIFT: f32 = 12.0
+/// Windows rounds the corners of glass by this much.
+const GLASS_CORNER: f32 = 8.0
 const TAU: f32 = 6.2831855
 
 // Colours that mean something, so they stay the same on every wallpaper: a limit running low, a
@@ -35,6 +39,7 @@ struct Usage {
 
 struct State {
     usage: Usage = Usage {}
+    look: Look = .Adaptive
     colors: Palette = Palette.plain()
     /// Wall clock in Unix milliseconds.
     now_ms: i64 = 0
@@ -53,6 +58,8 @@ struct State {
     open: bool = false
     /// When the card last closed.
     closed_ms: i64 = 0
+    /// Size of the shape in the last frame, while it is still moving to `shape`.
+    drawn: ui.app.Size = PILL
     /// Whether an app reaches the screen edge here, such as a maximised browser with its tabs.
     crowded: bool = false
     /// When a pointer resting on the screen edge will open the card of a crowded notch.
@@ -63,6 +70,7 @@ struct State {
 enum Msg {
     Tick
     Control(Media)
+    SwitchLook
     Quit
 }
 
@@ -85,6 +93,8 @@ fn is_visible(s: State) -> bool { !s.crowded || is_unfolded(s) }
 
 /// Size of the window. It holds the largest card until a closing one has finished shrinking.
 fn window_size(s: State) -> ui.app.Size {
+    // The blur fills the window, so a glass window follows the shape exactly.
+    if s.look is .Glass { return ui.app.Size.new(s.drawn.w, s.drawn.h + LIFT) }
     let body = if is_unfolded(s) { CARD_WITH_PLAYER } else { PILL }
     ui.app.Size.new(body.w + 2.0 * EAR, body.h)
 }
@@ -193,7 +203,7 @@ priv fn draw_pill(s: State, mut v: ui.View<Msg>) {
 
 priv fn icon_button(colors: Palette, mut v: ui.View<Msg>, name: str, glyph: str, side_pt: f32, glyph_pt: f32, msg: Msg) {
     let style = v.style(ui.Style {
-        bg: .Some(colors.night)
+        bg: .Some(ui.Color.clear())
         hover_bg: .Some(colors.bark)
         color: .Some(colors.mist)
         radius: side_pt / 2.0
@@ -207,16 +217,17 @@ priv fn icon_button(colors: Palette, mut v: ui.View<Msg>, name: str, glyph: str,
 
 /// A Spotify badge: three arcs on a green disc.
 priv fn draw_badge(colors: Palette, mut v: ui.View<Msg>) {
+    let dark = colors.night.with_alpha(1.0)
     v.canvas("badge", ui.Size { w: 26.0, h: 26.0 }) { mut c, _ =>
         let middle = ui.canvas.Pt.new(13.0, 13.0)
         // A dark rim lifts the badge off the cover.
-        c.arc(middle, 6.5, 0.0, TAU, ui.canvas.StrokeStyle { width: 13.0, ..ui.canvas.StrokeStyle.plain(colors.night) })
+        c.arc(middle, 6.5, 0.0, TAU, ui.canvas.StrokeStyle { width: 13.0, ..ui.canvas.StrokeStyle.plain(dark) })
         c.arc(middle, 5.5, 0.0, TAU, ui.canvas.StrokeStyle { width: 11.0, ..ui.canvas.StrokeStyle.plain(leaf()) })
         for i in 0..3 {
             let radius = 14.0 - i.to_f32() * 3.6
             let reach: f32 = 0.45 - i.to_f32() * 0.01
             let up = 0.0 - TAU / 4.0 + 0.12
-            c.arc(ui.canvas.Pt.new(12.0, 22.5), radius, up - reach, up + reach, ui.canvas.StrokeStyle { width: 1.8, ..ui.canvas.StrokeStyle.plain(colors.night) })
+            c.arc(ui.canvas.Pt.new(12.0, 22.5), radius, up - reach, up + reach, ui.canvas.StrokeStyle { width: 1.8, ..ui.canvas.StrokeStyle.plain(dark) })
         }
     }
 }
@@ -281,6 +292,7 @@ priv fn draw_limits(s: State, mut v: ui.View<Msg>) {
             draw_picture(mut v, "icon", s.claude, 22.0)
             v.text("title", "Claude", title)
             v.space()
+            icon_button(s.colors, mut v, if s.look is .Glass { "Wallpaper colours" } else { "Glass" }, "\u{e771}", 22.0, 11.0, .SwitchLook)
             // The notch has no taskbar entry, so this is the way to quit it.
             icon_button(s.colors, mut v, "Quit", "\u{e711}", 22.0, 8.0, .Quit)
         }
@@ -302,20 +314,28 @@ priv fn draw_card(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-fn draw(s: State, mut v: ui.View<Msg>) {
+/// Draws the notch and returns the size of its shape in this frame.
+fn draw(s: State, mut v: ui.View<Msg>) -> ui.app.Size {
     let target = shape(s)
     let w = v.spring("w", target.w, ui.motion.SETTLE)
     let h = v.spring("h", target.h, ui.motion.SETTLE)
-    let radius: f32 = if s.open { 26.0 } else { 14.0 }
+    let glass = s.look is .Glass
+    let radius: f32 = if glass { GLASS_CORNER } else if s.open { 26.0 } else { 14.0 }
+    let body_w: ui.Sizing = if glass { .Fill } else { .Fixed { pt: w } }
+    let body_h: ui.Sizing = if glass { .Fill } else { .Fixed { pt: h } }
+    let edge = v.style(ui.Style { pad: ui.Insets { top: if glass { LIFT } else { 0.0 }, left: 0.0, right: 0.0, bottom: 0.0 } })
     let body = v.style(ui.Style {
         bg: .Some(s.colors.night), clip_children: true
         radii: .Some(ui.CornerRadii { bl: radius, br: radius })
+        // A faint rim, as light catches the edge of glass.
+        border_w: if glass { 1.0 } else { 0.0 }, border: .Some(s.colors.mist.with_alpha(0.25))
     })
-    v.row("edge", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Center }) { mut v =>
-        draw_ear(s.colors, mut v, "left ear", 0.0)
-        v.col("body", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: body }) { mut v =>
+    v.row("edge", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Center, style: edge }) { mut v =>
+        if !glass { draw_ear(s.colors, mut v, "left ear", 0.0) }
+        v.col("body", ui.Box { w: body_w, h: body_h, style: body }) { mut v =>
             if s.open { draw_card(s, mut v) } else { draw_pill(s, mut v) }
         }
-        draw_ear(s.colors, mut v, "right ear", EAR)
+        if !glass { draw_ear(s.colors, mut v, "right ear", EAR) }
     }
+    ui.app.Size.new(w, h)
 }

@@ -1,0 +1,107 @@
+/// The look the user picked, and the frosted glass that goes with one of them.
+///
+/// Windows documents no way to blur what is behind a window that never takes focus, so this uses
+/// `SetWindowCompositionAttribute`, as taskbar tools do. Where it is missing or refused, the glass
+/// is see-through but not blurred.
+namespace blotch
+
+const SETTINGS_FILE: str = "settings.json"
+
+@derive(Copy, Eq, Show)
+enum Look {
+    /// Solid, in colours matched to the wallpaper.
+    Adaptive
+    /// Blurs whatever is behind the notch.
+    Glass
+}
+
+fn Look.other(l: Look) -> Look { if l is .Glass { .Adaptive } else { .Glass } }
+
+/// Reads `{"look": "glass"}`. Anything else is the default look.
+fn Look.parse(settings: [u8]) -> Look {
+    let name = try { std.json.Cursor.new(settings).field("look")?.as_str()? } catch { _ => "" }
+    if name == "glass" { .Glass } else { .Adaptive }
+}
+
+fn Look.to_json(l: Look) -> str { if l is .Glass { "{\"look\": \"glass\"}\n" } else { "{\"look\": \"adaptive\"}\n" } }
+
+/// Reads the look from `settings.json` in `folder`.
+fn load_look(folder: str) -> Look needs { std.sys.Fs } {
+    try { Look.parse(std.sys.Fs.read(std.path.join(folder, SETTINGS_FILE))?.view_of()) } catch { _ => .Adaptive }
+}
+
+/// Remembers the look. A failure only means the next start uses the old one.
+fn save_look(folder: str, look: Look) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write(std.path.join(folder, SETTINGS_FILE), std.bytes.of_str(look.to_json()))?
+    } catch { _ => () }
+}
+
+/// The palette for glass: the dark shades let the blur through and the ink stays solid.
+fn Palette.glazed(p: Palette) -> Palette {
+    Palette { night: p.night.with_alpha(0.5), bark: p.mist.with_alpha(0.2), haze: p.mist.with_alpha(0.75), ..p }
+}
+
+extern service Glass {
+    fn this_process() -> u32 = "GetCurrentProcessId";
+    fn module(@ptr name: [u16]) -> u64 = "GetModuleHandleW";
+    fn address_in(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress";
+    fn allocate(flags: u32, bytes: u64) -> u64 = "LocalAlloc";
+    fn free(memory: u64) -> u64 = "LocalFree";
+    fn store(to: u64, @ptr words: [u32], bytes: u64) = "RtlMoveMemory";
+    fn window_attribute(window: u64, name: u32, @ptr value: [u32], bytes: u32) -> i32 = "DwmSetWindowAttribute";
+    @indirect fn set_attribute(method: u64, window: u64, data: u64) -> i32;
+}
+
+const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33
+const DWMWCP_DEFAULT: u32 = 0
+const DWMWCP_ROUND: u32 = 2
+const WCA_ACCENT_POLICY: u32 = 19
+const ACCENT_DISABLED: u32 = 0
+const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4
+/// Acrylic needs a tint that is not fully clear. The palette does the real tinting.
+const FAINT_TINT: u32 = 0x01000000
+
+/// This program's window, or 0 before it has opened.
+priv fn own_window() -> u64 needs { Glass, Win32 } {
+    let class = std.utf16.utf8_to_utf16("${OWN_CLASS}\0")
+    let window: u64 = 0
+    loop {
+        window = Win32.find_window(0, window, class.view_of(), 0)
+        if window == 0 { return 0 }
+        let pid: u32 = 0
+        let _ = Win32.window_process(window, mut pid)
+        if pid == Glass.this_process() { return window }
+    }
+}
+
+priv fn set_blur(window: u64, on: bool) needs { Glass } {
+    let library = std.utf16.utf8_to_utf16("user32.dll\0")
+    let method = Glass.address_in(Glass.module(library.view_of()), std.bytes.of_str("SetWindowCompositionAttribute\0").view_of())
+    if method == 0 { return }
+    // One block holds both structures: the attribute (24 bytes), then the policy it points to (16).
+    let block = Glass.allocate(0x40, 40)
+    if block == 0 { return }
+    defer { let _ = Glass.free(block) }
+    let policy = block + 24
+    let state = if on { ACCENT_ENABLE_ACRYLICBLURBEHIND } else { ACCENT_DISABLED }
+    let words: [u32; 10] = [
+        WCA_ACCENT_POLICY, 0, (policy & 0xFFFF_FFFF).to_u32(), (policy >> 32).to_u32(), 16, 0,
+        state, 0, FAINT_TINT, 0,
+    ]
+    Glass.store(block, words, 40)
+    let _ = Glass.set_attribute(method, window, block)
+}
+
+/// Gives the window the blur and rounded corners of glass, or takes them away. The blur fills the
+/// whole window whatever is drawn on it, so a glass window has to be exactly the size of the notch.
+/// Returns whether the window was there to change.
+fn apply_look(look: Look) -> bool needs { Glass, Win32 } {
+    let window = own_window()
+    if window == 0 { return false }
+    let corners: [u32; 1] = [if look is .Glass { DWMWCP_ROUND } else { DWMWCP_DEFAULT }]
+    let _ = Glass.window_attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, corners, 4)
+    set_blur(window, look is .Glass)
+    true
+}
