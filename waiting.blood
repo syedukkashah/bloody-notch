@@ -1,0 +1,81 @@
+/// Listens for the shortcut on Windows after the user quit, so that pressing it starts blotch again.
+///
+/// This is a second, windowless run of the program (`blotch --wait`). It holds nothing but the
+/// shortcut, and ends once that is pressed or blotch is started some other way.
+namespace blotch
+
+extern service Keys {
+    fn hold(window: u64, id: i32, held: u32, key: u32) -> i32 = "RegisterHotKey";
+    fn next_message(@ptr mut message: [u64], window: u64, first: u32, last: u32) -> i32 = "GetMessageW";
+    fn pause(ms: u32) = "Sleep";
+    fn open(window: u64, verb: u64, @ptr program: [u16], @ptr arguments: [u16], folder: u64, show: i32) -> u64 = "ShellExecuteW";
+}
+
+const WAITING_TITLE: str = "blotch waiting"
+/// Tells the waiting run to end.
+const WM_DISMISS: u32 = 0x8002
+/// How often to try for the shortcut, 100 ms apart. The run that was quit may still hold it.
+const HOLD_TRIES: i32 = 100
+
+/// What is held with the key, as `RegisterHotKey` wants it. Holding the key down counts once (0x4000).
+fn Shortcut.held_bits(s: Shortcut) -> u32 {
+    let bits: u32 = 0x4000
+    if s.alt { bits = bits | 1 }
+    if s.ctrl { bits = bits | 2 }
+    if s.shift { bits = bits | 4 }
+    if s.win { bits = bits | 8 }
+    bits
+}
+
+/// Starts another run of `program`, which outlives this one.
+priv fn start(program: str, arguments: str) needs { Keys } {
+    let path = std.utf16.utf8_to_utf16("${program}\0")
+    let rest = std.utf16.utf8_to_utf16("${arguments}\0")
+    let _ = Keys.open(0, 0, path.view_of(), rest.view_of(), 0, 1)
+}
+
+/// Leaves a run behind that waits for the shortcut.
+fn leave_waiting(program: str) needs { Keys } { start(program, "--wait") }
+
+/// Ends the waiting runs, which would keep the shortcut from this one.
+fn dismiss_waiting() needs { Win32 } {
+    let class = std.utf16.utf8_to_utf16("STATIC\0")
+    let window: u64 = 0
+    loop {
+        window = Win32.find_window(0, window, class.view_of(), 0)
+        if window == 0 { return }
+        let text: [u16; 32] = [0; 32]
+        let length = Win32.window_text(window, mut text, 32)
+        if length > 0 && std.utf16.utf16_to_utf8_lossy(text[0..length.to_u64()]) == WAITING_TITLE {
+            let _ = Win32.post_message(window, WM_DISMISS, 0, 0)
+        }
+    }
+}
+
+/// Waits for `shortcut` and then starts `program`.
+fn wait_for(shortcut: Shortcut, program: str) needs { Keys, Shell } {
+    let class = std.utf16.utf8_to_utf16("STATIC\0")
+    let title = std.utf16.utf8_to_utf16("${WAITING_TITLE}\0")
+    let window = Shell.create_window(0, class.view_of(), title.view_of(), WS_POPUP, 0, 0, 0, 0, 0, 0, 0, 0)
+    if window == 0 { return }
+    defer { let _ = Shell.destroy_window(window) }
+    let tries: i32 = 0
+    loop {
+        if Keys.hold(window, 1, shortcut.held_bits(), shortcut.key) != 0 { break }
+        tries = tries + 1
+        // Another program took the shortcut, or blotch is already running again.
+        if tries == HOLD_TRIES { return }
+        Keys.pause(100)
+    }
+    // A Windows MSG: the window, the message in the low half of the second word, then the rest.
+    let message: [u64; 6] = [0; 6]
+    loop {
+        if Keys.next_message(mut message, 0, 0, 0) <= 0 { return }
+        let kind = (message[1] & 0xFFFF_FFFF).to_u32()
+        if kind == WM_DISMISS { return }
+        if kind == WM_HOTKEY {
+            start(program, "")
+            return
+        }
+    }
+}

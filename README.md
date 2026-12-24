@@ -14,7 +14,7 @@ A desktop notch written in [Blood](https://github.com/anomalyco/blood), for the 
 - It takes its colours from the desktop wallpaper and follows it when it changes.
 - It shows over the desktop and hides while an app reaches the top of the screen, so it never covers browser tabs. To open the card over an app, rest the pointer on the middle of the top edge.
 - When it starts, it greets you with a line that suits the time of day.
-- A shortcut slides it away and back. On Windows, blotch asks for one the first time it runs. Its icon in the taskbar's notification area (under hidden icons at first) does the same with a click, and its menu can change the shortcut or quit.
+- A shortcut slides it away and back. On Windows, blotch asks for one the first time it runs. Its icon in the taskbar's notification area (under hidden icons at first) does the same with a click, and its menu can change the shortcut or quit. After quitting, the shortcut opens blotch again: a small `blotch.exe` stays behind to listen for it until you sign out.
 
 ## Looks
 
@@ -64,7 +64,7 @@ blotch runs on 64-bit Windows 10 and 11, on a processor with AVX2 (from about 20
 The first time it runs, blotch asks for a shortcut that shows and hides it. Keep the folder where it is: `blotch.exe` needs the `assets` folder beside it.
 
 - **Update:** quit blotch from its icon in the notification area, then run `git pull` and `build.ps1` again, and start it.
-- **Uninstall:** quit blotch, then delete the folder, `blotch.lnk` from the folder that `shell:startup` opens, and `%APPDATA%\blotch`, which holds the settings.
+- **Uninstall:** quit blotch, run `Stop-Process -Name blotch` to end the part that waits for the shortcut, then delete the folder, `blotch.lnk` from the folder that `shell:startup` opens, and `%APPDATA%\blotch`, which holds the settings.
 
 ## Install on Linux
 

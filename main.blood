@@ -174,8 +174,9 @@ priv fn upload(mut w: ui.Window, old: ui.ImageId, pixels: Vec<u8>, side: u32) ->
     w.replace_image(old, pixels.view_of(), side.to_u64(), side.to_u64())
 }
 
-/// Shows the notch until the user quits it.
-priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Usage; 7]>, now: Mutex<NowPlaying>, colors: Mutex<Palette>)
+/// Shows the notch until it is closed. Tells whether the user quit it and has a shortcut to bring it
+/// back with.
+priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Usage; 7]>, now: Mutex<NowPlaying>, colors: Mutex<Palette>) -> bool
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.WaylandHost, Win32, Glass, Shell, Unix } {
     let layered = std.os.linux() && choose_layer()
     let runner = ui.app.Runner.open<Win, Msg>()
@@ -190,7 +191,9 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
     let s = State { look: saved.look, shortcut: saved.shortcut, asked: saved.asked, agent: saved.agent }
     // The look the window has been given, which starts out as the plain one.
     let applied: Look = .Adaptive
-    let drawn = Mutex.new(Drawn {})
+    // A saved look shows at once rather than fading in.
+    s.drawn = Drawn { blend: if s.look is .Glass { 1.0 } else { 0.0 } }
+    let drawn = Mutex.new(s.drawn)
     // Only a Linux desktop without layer-shell has to be asked for the right place.
     let perch = Perch { settled: layered || std.os.windows() }
     let player: Option<Player> = .None
@@ -205,13 +208,15 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
     let registered: Option<Shortcut> = .None
     let listening = false
     let focused: u64 = 0
-    let deaf_until: i64 = 0
+    // The press that started this run may still be held as well.
+    let deaf_until = std.sys.Clock.wall().ns / 1_000_000 + RELEASE_MS
+    let returns = false
     let tray = Tray {}
     let asked = changed_at(toggle_file)
     loop {
         s.usage = usage.with { mut u => u }
         let matched = colors.with { mut c => c }
-        s.colors = if s.look is .Glass { matched.glazed() } else { matched }
+        s.colors = matched.glazed(glaze(s.drawn.blend))
         s.now_ms = std.sys.Clock.wall().ns / 1_000_000
         if std.os.linux() && changed_at(toggle_file) != asked {
             asked = changed_at(toggle_file)
@@ -247,7 +252,8 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
             drawn.with { mut d => d = size }
         }, update) { break }
         s.drawn = drawn.with { mut d => d }
-        if s.look != applied && apply_look(s.look) { applied = s.look }
+        let look = window_look(s)
+        if look != applied && apply_look(look) { applied = look }
         let settled = Settings { look: s.look, shortcut: s.shortcut, asked: s.asked, agent: s.agent }
         if settled != saved {
             save_settings(settings, settled)
@@ -327,7 +333,10 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
                 match tray.ask(s.shortcut) {
                     .Toggle => { s.toggled = true }
                     .Pick => { s.picking = .Listening }
-                    .Quit => break
+                    .Quit => {
+                        returns = s.shortcut is .Some(_)
+                        break
+                    }
                     .Nothing => ()
                 }
             }
@@ -337,6 +346,7 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
     }
     if std.os.windows() { tray.remove() }
     let _ = Mutex.into_inner(move drawn)
+    returns
 }
 
 /// The folder where programs keep their settings.
@@ -360,6 +370,13 @@ pub fn main() {
         let assets = std.path.join(std.path.parent_in(path_style(), program) ?? ".", "assets")
         let config = config_folder()
         let settings = std.path.join(config, "blotch")
+        if std.os.windows() {
+            if args.len() > 0 && args[0] == "--wait" {
+                if load_settings(settings).shortcut is .Some(keys) { provide { Keys, Shell } { wait_for(keys, program) } }
+                return
+            }
+            provide { Win32 } { dismiss_waiting() }
+        }
         let place = Place { desktop: std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "", config: config.clone() }
         if std.os.windows() { place.copy = std.path.join(config, "Microsoft\\Windows\\Themes\\TranscodedWallpaper") }
         let usage = Mutex.new(NOTHING_KNOWN)
@@ -379,7 +396,10 @@ pub fn main() {
             let matching = fork { provide { Desktop } { keep_matching(place, colors, stop) } }
             // The blur is switched on through a method called by address.
             provide { std.Unsafe } {
-                provide { ui.WindowHost, ui.WaylandHost, Win32, Glass, Shell, Unix } { run_notch(assets, settings, toggle_file, usage, now, colors) }
+                provide { ui.WindowHost, ui.WaylandHost, Win32, Glass, Shell, Unix } {
+                    let returns = run_notch(assets, settings, toggle_file, usage, now, colors)
+                    if std.os.windows() && returns { provide { Keys } { leave_waiting(program) } }
+                }
             }
             stop.notify_all()
             std.tasks.Task.join_ok(move fetching)
