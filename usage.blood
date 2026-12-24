@@ -1,0 +1,101 @@
+/// Fetches the signed-in account's usage from Anthropic.
+///
+/// Requests go through Windows' own `curl.exe`, because Blood's TLS is unaudited and this one
+/// carries a login token. The token travels over stdin, so it never shows in a process listing.
+namespace notch
+
+/// Why the latest fetch produced no limits.
+@derive(Copy, Eq, Show)
+pub enum Problem {
+    /// No usable Claude Code login. Claude Code renews it the next time it runs.
+    SignedOut
+    /// The service could not be reached, or it refused or garbled the reply.
+    Unavailable
+}
+
+const USAGE_URL: str = "https://api.anthropic.com/api/oauth/usage"
+
+/// Whether `token` can sit inside a quoted curl config value without escaping it.
+priv fn is_plain_token(token: str) -> bool {
+    if token.len() == 0 { return false }
+    for i in 0..token.len() {
+        let c = token.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '_' || c == '.' || c == '~' || c == '+' || c == '/' || c == '='
+        if !plain { return false }
+    }
+    true
+}
+
+/// Reads the access token out of Claude Code's `.credentials.json`.
+fn access_token(credentials: [u8], now_ms: i64) -> str fails { Problem } {
+    let token = try {
+        let login = std.json.Cursor.new(credentials).field("claudeAiOauth")?
+        if login.i64_or("expiresAt", 0)? <= now_ms { fail Problem.SignedOut }
+        login.field("accessToken")?.as_str()?
+    } catch {
+        std.json.Bad { .. } => fail Problem.SignedOut
+        _ => ?
+    }
+    if !is_plain_token(token) { fail Problem.SignedOut }
+    token
+}
+
+/// The curl config sent over stdin. The reply body is followed by a three-digit status.
+fn curl_config(token: str) -> str {
+    "silent\nproto = \"=https\"\nmax-time = 20\nwrite-out = \"%{http_code}\"\nheader = \"Authorization: Bearer ${token}\"\nheader = \"anthropic-beta: oauth-2025-04-20\"\nurl = \"${USAGE_URL}\"\n"
+}
+
+/// Splits curl's output into status and body, and decodes the body of a 200.
+fn read_reply(output: [u8]) -> Limits fails { Problem } {
+    if output.len() < 3 { fail Problem.Unavailable }
+    let split = output.len() - 3
+    let status = output[split..output.len()]
+    if status.eq("401") || status.eq("403") { fail Problem.SignedOut }
+    if !status.eq("200") { fail Problem.Unavailable }
+    try { Limits.parse(output[0..split])? } catch { _ => fail Problem.Unavailable }
+}
+
+/// The files a fetch needs. Read from the environment once, on the main thread, because Blood
+/// does not let worker threads touch the environment.
+pub struct Paths {
+    curl: str
+    credentials: str
+}
+
+pub fn Paths.from_env() -> Paths needs { std.sys.Env } {
+    let windows = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+    let home = std.sys.Env.var_non_empty("USERPROFILE") ?? ""
+    let config = std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR") ?? "${home}\\.claude"
+    Paths { curl: "${windows}\\System32\\curl.exe", credentials: "${config}\\.credentials.json" }
+}
+
+priv fn run_curl(curl: str, config: str) -> std.bytes.Bytes needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(curl)
+    // `--disable` must come first: it keeps a personal .curlrc out of this request.
+    std.sys.arg(mut cmd, "--disable")
+    std.sys.arg(mut cmd, "--config")
+    std.sys.arg(mut cmd, "-")
+    let options = std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(cmd, options)?
+    let output = std.bytes.Bytes.new()
+    try {
+        let bytes = std.bytes.of_str(config)
+        child.write_all(bytes.view_of())?
+        child.close_stdin()
+        while child.read_stdout_some(mut output)? > 0 {}
+    } catch {
+        e => { std.sys.IoChild.abort(move child); fail e }
+    }
+    let _ = std.sys.IoChild.wait(move child)?
+    output
+}
+
+/// Reads the login and asks Anthropic for the current limits. Blocks for up to 20 seconds.
+pub fn fetch_limits(paths: Paths) -> Limits
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let credentials = try { std.sys.Fs.read(paths.credentials)? } catch { _ => fail Problem.SignedOut }
+    let token = access_token(credentials.view_of(), std.sys.Clock.wall().ns / 1_000_000)?
+    let output = try { run_curl(paths.curl, curl_config(token))? } catch { _ => fail Problem.Unavailable }
+    read_reply(output.view_of())?
+}
