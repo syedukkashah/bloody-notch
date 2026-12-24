@@ -1,4 +1,4 @@
-namespace notch
+namespace blotch
 
 test "the status line names what to do" {
     assert status_text(Usage {}) == "Loading Claude limits"
@@ -12,7 +12,7 @@ test "long track names are cut with an ellipsis" {
 }
 
 test "the shape follows the pointer and Spotify" {
-    let player = Player { window: 1, playing: false, artist: "", title: "" }
+    let player = Player { window: 1, playing: false }
     assert shape(State {}) == PILL
     assert shape(State { open: true }) == CARD
     assert shape(State { open: true, player: .Some(player) }) == CARD_WITH_PLAYER
@@ -22,4 +22,11 @@ test "the window outlasts a closing card, then shrinks to the pill" {
     let closing = State { closed_ms: 1_000, now_ms: 1_000 + CLOSING_MS - 1 }
     assert window_size(closing).h == CARD_WITH_PLAYER.h
     assert window_size(State { closed_ms: 1_000, now_ms: 1_000 + CLOSING_MS }).h == PILL.h
+}
+
+test "a crowded notch hides unless its card is showing" {
+    assert is_visible(State {})
+    assert !is_visible(State { crowded: true, now_ms: 9_000 })
+    assert is_visible(State { crowded: true, now_ms: 9_000, open: true })
+    assert is_visible(State { crowded: true, now_ms: 9_000, closed_ms: 8_900 })
 }

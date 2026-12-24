@@ -2,7 +2,7 @@
 ///
 /// Spotify titles its window `Artist - Track` while playing and `Spotify Premium` or similar
 /// otherwise, and it obeys the same window message that keyboard media keys produce.
-namespace notch
+namespace blotch
 
 /// A playback command. The codes are Windows' `APPCOMMAND_MEDIA_*` values.
 @derive(Copy, Eq, Show)
@@ -18,9 +18,6 @@ pub struct Player {
     /// Handle of Spotify's main window.
     window: u64
     playing: bool
-    /// Last artist and title seen playing. Empty until something has played.
-    artist: str
-    title: str
 }
 
 const WM_APPCOMMAND: u32 = 0x319
@@ -39,20 +36,8 @@ fn Media.code(m: Media) -> i64 {
 /// Whether `path` is Spotify's program file.
 fn is_spotify(path: str) -> bool { std.text.ascii_lower_str(path).ends_with("\\spotify.exe") }
 
-/// Combines a fresh window title with what was known, so a paused track stays visible.
-fn next_player(window: u64, title: str, before: Option<Player>) -> Player {
-    let split: Option<u64> = try { .Some(title.find(" - ")?) } catch { std.NotFound { .. } => .None }
-    if split is .Some(i) {
-        let artist = title[0..i]
-        let track = title[i + 3..title.len()]
-        return Player { window, playing: true, artist: artist.clone(), title: track.clone() }
-    }
-    if before is .Some(p) {
-        Player { window, playing: false, artist: p.artist.clone(), title: p.title.clone() }
-    } else {
-        Player { window, playing: false, artist: "", title: "" }
-    }
-}
+/// Whether `title` is a song's, which Spotify shows only while playing.
+fn is_playing(title: str) -> bool { title.contains(" - ") }
 
 priv fn owner_path(window: u64) -> str needs { Win32 } {
     let pid: u32 = 0
@@ -73,7 +58,7 @@ priv fn title_of(window: u64) -> str needs { Win32 } {
 }
 
 /// Finds Spotify and reads what it is playing. `None` when it is not running.
-pub fn find_player(before: Option<Player>) -> Option<Player> needs { Win32 } {
+pub fn find_player() -> Option<Player> needs { Win32 } {
     // Spotify is built on Chromium, so its main window has Chromium's class.
     let class = std.utf16.utf8_to_utf16("Chrome_WidgetWin_1\0")
     let window: u64 = 0
@@ -83,7 +68,7 @@ pub fn find_player(before: Option<Player>) -> Option<Player> needs { Win32 } {
         // Its helper windows have no title.
         let title = title_of(window)
         if title.len() > 0 && is_spotify(owner_path(window)) {
-            return .Some(next_player(window, title, before))
+            return .Some(Player { window, playing: is_playing(title) })
         }
     }
 }

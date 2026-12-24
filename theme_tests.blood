@@ -1,0 +1,42 @@
+namespace blotch
+
+priv fn flat(r: u8, g: u8, b: u8) -> Palette {
+    let pixels: Vec<u8> = []
+    for _ in 0u64..64 {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(255)
+    }
+    Palette.matching(pixels.view_of())
+}
+
+priv fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+priv fn contrast(ink: ui.Color, paper: ui.Color) -> f32 { (luminance(ink) + 0.05) / (luminance(paper) + 0.05) }
+
+test "a grey wallpaper gives greys" {
+    let p = flat(120, 120, 120)
+    assert p == Palette.plain()
+    assert p.accent.r == p.accent.g && p.accent.g == p.accent.b
+}
+
+test "the palette takes the wallpaper's hue" {
+    let red = flat(200, 40, 30)
+    assert red.accent.r > red.accent.g && red.accent.r > red.accent.b
+    assert red.night.r > red.night.b
+    let green = flat(40, 160, 60)
+    assert green.accent.g > green.accent.r && green.accent.g > green.accent.b
+    let blue = flat(30, 60, 200)
+    assert blue.accent.b > blue.accent.r && blue.accent.b > blue.accent.g
+}
+
+test "text stays readable on every hue" {
+    for i in 0..24 {
+        let c = Hsv { h: i.to_f32() / 24.0, s: 1.0, v: 1.0 }
+        let p = flat(channel(c, 5.0), channel(c, 3.0), channel(c, 1.0))
+        assert contrast(p.haze, p.night) >= 4.5
+        assert contrast(p.accent, p.night) >= 4.5
+        assert contrast(p.mist, p.night) >= 7.0
+    }
+}

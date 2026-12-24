@@ -1,4 +1,4 @@
-namespace notch
+namespace blotch
 
 const REPLY: str = "{\"five_hour\":{\"utilization\":25.0,\"resets_at\":\"2026-12-24T20:00:00+00:00\",\"locked_reason\":null},\"seven_day\":{\"utilization\":45.0,\"resets_at\":\"2026-12-28T11:00:00+00:00\"},\"seven_day_opus\":null}"
 

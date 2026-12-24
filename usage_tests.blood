@@ -1,4 +1,4 @@
-namespace notch
+namespace blotch
 
 priv fn token_from(json: str, now_ms: i64) -> Result<str, Problem> {
     let bytes = std.bytes.of_str(json)

@@ -2,7 +2,7 @@
 ///
 /// Requests go through Windows' own `curl.exe`, because Blood's TLS is unaudited and this one
 /// carries a login token. The token travels over stdin, so it never shows in a process listing.
-namespace notch
+namespace blotch
 
 /// Why the latest fetch produced no limits.
 @derive(Copy, Eq, Show)

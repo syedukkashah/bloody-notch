@@ -1,0 +1,15 @@
+namespace blotch
+
+test "a cover that is not an image is dropped" {
+    assert to_square("not an image", PILL_COVER) is .None
+}
+
+test "rounding clears the corners and keeps the edges and middle" {
+    let pixels: Vec<u8> = []
+    for _ in 0u64..6400 { pixels.push(255) }
+    round_corners(mut pixels, 40)
+    assert pixels[3] == 0
+    assert pixels[20 * 4 + 3] == 255
+    assert pixels[(20 * 40 + 20) * 4 + 3] == 255
+    assert pixels.len() == 40 * 40 * 4
+}
