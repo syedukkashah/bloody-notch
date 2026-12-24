@@ -1,0 +1,242 @@
+/// Reads the song Spotify reports to Windows' media controls, with its cover art.
+///
+/// This talks to Windows Runtime objects directly. Each object starts with a pointer to a table of
+/// functions, and the `*_SLOT` numbers are positions in those tables, from the Windows SDK headers.
+namespace notch
+
+// Sides in pixels of the cover on the card and on the pill. Each is close to its size on screen,
+// because shrinking a picture a lot while drawing makes it grainy.
+const CARD_COVER: u32 = 128
+const PILL_COVER: u32 = 40
+/// Corner radius as a share of the side.
+const CORNER: f32 = 0.2
+const MAX_COVER_BYTES: u64 = 8_000_000
+const LISTEN_EVERY_NS: u64 = 400_000_000
+/// Windows Runtime mode that lets objects be used without a message loop.
+const MULTITHREADED: u32 = 1
+
+@derive(Eq)
+pub struct Song {
+    title: str
+    artist: str
+    album: str
+    cover: Option<Cover>
+}
+
+/// Cover art as RGBA pixels, `CARD_COVER` and `PILL_COVER` square.
+@derive(Eq)
+pub struct Cover {
+    card: Vec<u8>
+    pill: Vec<u8>
+}
+
+/// The current song, shared between the listening task and the window.
+struct NowPlaying {
+    song: Option<Song> = .None
+    /// Grows with every change, so the window knows when to look.
+    version: u64 = 0
+}
+
+/// Spotify has reported nothing, or Windows would not say.
+struct NoSong {}
+
+shareable extern service WinRt {
+    fn initialize(kind: u32) -> i32 = "RoInitialize";
+    fn create_string(@ptr text: [u16], length: u32, mut out: u64) -> i32 = "WindowsCreateString";
+    fn delete_string(text: u64) -> i32 = "WindowsDeleteString";
+    fn string_units(text: u64, mut length: u32) -> u64 = "WindowsGetStringRawBuffer";
+    fn factory(class: u64, @ptr id: [u32], mut out: u64) -> i32 = "RoGetActivationFactory";
+    fn open_stream(stream: u64, @ptr id: [u32], mut out: u64) -> i32 = "CreateStreamOverRandomAccessStream";
+    fn copy(@ptr mut into: [u8], from: u64, bytes: u64) -> u64 = "memcpy";
+    @indirect fn release(method: u64, object: u64) -> u32;
+    @indirect fn query(method: u64, object: u64, @ptr id: [u32], mut out: u64) -> i32;
+    @indirect fn get(method: u64, object: u64, mut out: u64) -> i32;
+    @indirect fn get_u32(method: u64, object: u64, mut out: u32) -> i32;
+    @indirect fn item(method: u64, object: u64, index: u32, mut out: u64) -> i32;
+    @indirect fn read(method: u64, object: u64, @ptr mut into: [u8], size: u32, mut got: u32) -> i32;
+}
+
+const MANAGER_CLASS: str = "Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager"
+// Interface IDs, as the four little-endian words Windows expects in memory.
+const MANAGER_STATICS_ID: [u32; 4] = [0x2050C4EE, 0x57DE11A0, 0x7CC9D7AE, 0x45823370]
+const ASYNC_INFO_ID: [u32; 4] = [0x00000036, 0x00000000, 0x000000C0, 0x46000000]
+const STREAM_ID: [u32; 4] = [0x0000000C, 0x00000000, 0x000000C0, 0x46000000]
+
+const QUERY_SLOT: u64 = 0
+const RELEASE_SLOT: u64 = 2
+const STREAM_READ_SLOT: u64 = 3
+const REQUEST_MANAGER_SLOT: u64 = 6
+const ASYNC_STATUS_SLOT: u64 = 7
+const ASYNC_RESULT_SLOT: u64 = 8
+const MANAGER_SESSIONS_SLOT: u64 = 7
+const LIST_ITEM_SLOT: u64 = 6
+const LIST_SIZE_SLOT: u64 = 7
+const SESSION_APP_SLOT: u64 = 6
+const SESSION_PROPERTIES_SLOT: u64 = 7
+const TITLE_SLOT: u64 = 6
+const ARTIST_SLOT: u64 = 9
+const ALBUM_SLOT: u64 = 10
+const COVER_SLOT: u64 = 15
+const OPEN_COVER_SLOT: u64 = 6
+
+priv fn pointer_at(address: u64) -> u64 needs { WinRt } {
+    let bytes: [u8; 8] = [0; 8]
+    let _ = WinRt.copy(mut bytes, address, 8)
+    let value: u64 = 0
+    for i in 0..8 { value = value | (bytes[i].to_u64() << (i * 8)) }
+    value
+}
+
+priv fn method(object: u64, slot: u64) -> u64 needs { WinRt } { pointer_at(pointer_at(object) + slot * 8) }
+
+priv fn release(object: u64) needs { WinRt } { let _ = WinRt.release(method(object, RELEASE_SLOT), object) }
+
+/// Calls a method whose only output is an object. The caller releases it.
+priv fn get(object: u64, slot: u64) -> u64 needs { WinRt } fails { NoSong } {
+    let out: u64 = 0
+    if WinRt.get(method(object, slot), object, mut out) < 0 || out == 0 { fail NoSong {} }
+    out
+}
+
+priv fn get_text(object: u64, slot: u64) -> str needs { WinRt } fails { NoSong } {
+    let handle: u64 = 0
+    if WinRt.get(method(object, slot), object, mut handle) < 0 { fail NoSong {} }
+    // Windows stores an empty string as a null handle.
+    if handle == 0 { return "" }
+    let length: u32 = 0
+    let from = WinRt.string_units(handle, mut length)
+    let count = std.num.min<u64>(length.to_u64(), 512)
+    let bytes: [u8; 1024] = [0; 1024]
+    let _ = WinRt.copy(mut bytes, from, count * 2)
+    let _ = WinRt.delete_string(handle)
+    let units: Vec<u16> = []
+    for i in 0..count { units.push(bytes[i * 2].to_u16() | (bytes[i * 2 + 1].to_u16() << 8)) }
+    std.utf16.utf16_to_utf8_lossy(units.view_of())
+}
+
+/// Waits up to two seconds for asynchronous `operation`, releases it and returns its result.
+priv fn finish(operation: u64, stop: std.sync.WaitFlag) -> u64 needs { WinRt } fails { NoSong } {
+    defer release(operation)
+    let info: u64 = 0
+    if WinRt.query(method(operation, QUERY_SLOT), operation, ASYNC_INFO_ID, mut info) < 0 { fail NoSong {} }
+    defer release(info)
+    for _ in 0..400 {
+        let status: u32 = 0
+        if WinRt.get_u32(method(info, ASYNC_STATUS_SLOT), info, mut status) < 0 { fail NoSong {} }
+        // 0 is still running, 1 is done, and the rest are failures.
+        if status == 1 { return get(operation, ASYNC_RESULT_SLOT)? }
+        if status > 1 || stop.wait_timeout(5_000_000) { fail NoSong {} }
+    }
+    fail NoSong {}
+}
+
+priv fn open_manager(stop: std.sync.WaitFlag) -> u64 needs { WinRt } fails { NoSong } {
+    let units = std.utf16.utf8_to_utf16(MANAGER_CLASS)
+    let class: u64 = 0
+    if WinRt.create_string(units.view_of(), units.len().to_u32(), mut class) < 0 { fail NoSong {} }
+    let statics: u64 = 0
+    let status = WinRt.factory(class, MANAGER_STATICS_ID, mut statics)
+    let _ = WinRt.delete_string(class)
+    if status < 0 { fail NoSong {} }
+    defer release(statics)
+    finish(get(statics, REQUEST_MANAGER_SLOT)?, stop)?
+}
+
+/// Spotify's entry among the apps that report media. The caller releases it.
+priv fn spotify_session(manager: u64) -> u64 needs { WinRt } fails { NoSong } {
+    let sessions = get(manager, MANAGER_SESSIONS_SLOT)?
+    defer release(sessions)
+    let count: u32 = 0
+    if WinRt.get_u32(method(sessions, LIST_SIZE_SLOT), sessions, mut count) < 0 { fail NoSong {} }
+    for i in 0..count {
+        let session: u64 = 0
+        if WinRt.item(method(sessions, LIST_ITEM_SLOT), sessions, i, mut session) < 0 { fail NoSong {} }
+        let app = try { get_text(session, SESSION_APP_SLOT)? } catch { NoSong {} => "" }
+        if std.text.ascii_lower_str(app).starts_with("spotify") { return session }
+        release(session)
+    }
+    fail NoSong {}
+}
+
+/// Decodes an image into a `side` pixel square of RGBA with rounded corners.
+fn to_square(bytes: [u8], side: u32) -> Option<Vec<u8>> {
+    try {
+        let full = image.decode(bytes, image.Caps.default())?
+        let small = image.resize(full, side, side)?
+        let pixels = small.pixels.clone()
+        round_corners(mut pixels, side.to_u64())
+        .Some(pixels)
+    } catch { _ => .None }
+}
+
+/// Fades out the corners of a `side` pixel square, softening the edge over one pixel.
+fn round_corners(mut pixels: Vec<u8>, side: u64) {
+    let half = side.to_f32() / 2.0
+    let radius = side.to_f32() * CORNER
+    for y in 0..side {
+        for x in 0..side {
+            // Distance past the centre of the nearest corner's circle, zero along the straight edges.
+            let dx = std.f32.max(std.f32.abs(x.to_f32() + 0.5 - half) - (half - radius), 0.0)
+            let dy = std.f32.max(std.f32.abs(y.to_f32() + 0.5 - half) - (half - radius), 0.0)
+            let inside = std.f32.max(std.f32.min(radius - std.f32.sqrt(dx * dx + dy * dy) + 0.5, 1.0), 0.0)
+            let alpha = (y * side + x) * 4 + 3
+            pixels[alpha] = std.f32.round(pixels[alpha].to_f32() * inside).to_u8()
+        }
+    }
+}
+
+priv fn read_cover(properties: u64, stop: std.sync.WaitFlag) -> Option<Cover> needs { WinRt } fails { NoSong } {
+    let reference = get(properties, COVER_SLOT)?
+    defer release(reference)
+    let source = finish(get(reference, OPEN_COVER_SLOT)?, stop)?
+    defer release(source)
+    let stream: u64 = 0
+    if WinRt.open_stream(source, STREAM_ID, mut stream) < 0 { fail NoSong {} }
+    defer release(stream)
+    let bytes: Vec<u8> = []
+    let chunk: [u8; 4096] = [0; 4096]
+    loop {
+        let got: u32 = 0
+        if WinRt.read(method(stream, STREAM_READ_SLOT), stream, mut chunk, 4096, mut got) < 0 { fail NoSong {} }
+        if got == 0 { break }
+        for i in 0..got.to_u64() { bytes.push(chunk[i]) }
+        if bytes.len() > MAX_COVER_BYTES { fail NoSong {} }
+    }
+    let .Some(card) = to_square(bytes.view_of(), CARD_COVER) else { return .None }
+    let .Some(pill) = to_square(bytes.view_of(), PILL_COVER) else { return .None }
+    .Some(Cover { card, pill })
+}
+
+/// Reads the current song. `before` saves loading the same cover twice.
+priv fn listen(manager: u64, before: Option<Song>, stop: std.sync.WaitFlag) -> Song needs { WinRt } fails { NoSong } {
+    let session = spotify_session(manager)?
+    defer release(session)
+    let properties = finish(get(session, SESSION_PROPERTIES_SLOT)?, stop)?
+    defer release(properties)
+    let title = get_text(properties, TITLE_SLOT)?
+    let artist = get_text(properties, ARTIST_SLOT)?
+    let album = get_text(properties, ALBUM_SLOT)?
+    if title.len() == 0 { fail NoSong {} }
+    if before is .Some(b) && b.cover is .Some(_) && b.title == title && b.artist == artist { return b.clone() }
+    let cover = try { read_cover(properties, stop)? } catch { NoSong {} => .None }
+    Song { title, artist, album, cover }
+}
+
+/// Keeps `now` up to date until `stop` is set.
+fn keep_listening(now: Mutex<NowPlaying>, stop: std.sync.WaitFlag) needs { WinRt } {
+    if WinRt.initialize(MULTITHREADED) < 0 { return }
+    let manager: u64 = 0
+    let last: Option<Song> = .None
+    loop {
+        let song: Option<Song> = try {
+            if manager == 0 { manager = open_manager(stop)? }
+            .Some(listen(manager, last, stop)?)
+        } catch { NoSong {} => .None }
+        if song != last {
+            now.with { mut n => n = NowPlaying { song: song.clone(), version: n.version + 1 } }
+            last = song
+        }
+        if stop.wait_timeout(LISTEN_EVERY_NS) { break }
+    }
+    if manager != 0 { release(manager) }
+}

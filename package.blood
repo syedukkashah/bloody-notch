@@ -6,12 +6,16 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "image", source: .Blood }
     ]
-    // The Windows calls in win32.blood.
+    // The Windows calls in win32.blood and song.blood.
     ffi: Ffi {
         symbols: [
             "FindWindowExW", "GetWindowTextW", "GetWindowThreadProcessId", "PostMessageW",
             "OpenProcess", "QueryFullProcessImageNameW", "CloseHandle", "GetCursorPos",
+            "RoInitialize", "RoGetActivationFactory", "WindowsCreateString", "WindowsDeleteString",
+            "WindowsGetStringRawBuffer", "CreateStreamOverRandomAccessStream", "memcpy", "@indirect",
         ]
+        windows: Link { libs: ["runtimeobject", "shcore"] }
     }
 }
