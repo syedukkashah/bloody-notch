@@ -1,6 +1,6 @@
-/// Reads the song Spotify reports to Windows' media controls, with its cover art.
+/// Songs and their cover art, and how to read them from Windows' media controls.
 ///
-/// This talks to Windows Runtime objects directly. Each object starts with a pointer to a table of
+/// The Windows part talks to Windows Runtime objects directly. Each object starts with a pointer to a table of
 /// functions, and the `*_SLOT` numbers are positions in those tables, from the Windows SDK headers.
 namespace blotch
 
@@ -33,6 +33,8 @@ pub struct Cover {
 /// The current song, shared between the listening task and the window.
 struct NowPlaying {
     song: Option<Song> = .None
+    /// The player, on Linux. Windows tells through Spotify's window instead.
+    player: Option<Player> = .None
     /// Grows with every change, so the window knows when to look.
     version: u64 = 0
 }
@@ -169,6 +171,12 @@ fn to_square(bytes: [u8], side: u32) -> Option<Vec<u8>> {
     } catch { _ => .None }
 }
 
+fn Cover.decode(picture: [u8]) -> Option<Cover> {
+    let .Some(card) = to_square(picture, CARD_COVER) else { return .None }
+    let .Some(pill) = to_square(picture, PILL_COVER) else { return .None }
+    .Some(Cover { card, pill })
+}
+
 /// Fades out the corners of a `side` pixel square, softening the edge over one pixel.
 fn round_corners(mut pixels: Vec<u8>, side: u64) {
     let half = side.to_f32() / 2.0
@@ -202,9 +210,7 @@ priv fn read_cover(properties: u64, stop: std.sync.WaitFlag) -> Option<Cover> ne
         for i in 0..got.to_u64() { bytes.push(chunk[i]) }
         if bytes.len() > MAX_COVER_BYTES { fail NoSong {} }
     }
-    let .Some(card) = to_square(bytes.view_of(), CARD_COVER) else { return .None }
-    let .Some(pill) = to_square(bytes.view_of(), PILL_COVER) else { return .None }
-    .Some(Cover { card, pill })
+    Cover.decode(bytes.view_of())
 }
 
 /// Reads the current song. `before` saves loading the same cover twice.
@@ -233,7 +239,7 @@ fn keep_listening(now: Mutex<NowPlaying>, stop: std.sync.WaitFlag) needs { WinRt
             .Some(listen(manager, last, stop)?)
         } catch { NoSong {} => .None }
         if song != last {
-            now.with { mut n => n = NowPlaying { song: song.clone(), version: n.version + 1 } }
+            now.with { mut n => n = NowPlaying { song: song.clone(), player: .None, version: n.version + 1 } }
             last = song
         }
         if stop.wait_timeout(LISTEN_EVERY_NS) { break }

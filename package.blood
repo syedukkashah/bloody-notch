@@ -8,9 +8,9 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "image", source: .Blood }
     ]
-    // The Windows calls in win32.blood, song.blood, theme.blood and glass.blood.
     ffi: Ffi {
         symbols: [
+            // Windows: win32.blood, song.blood, theme.blood and glass.blood.
             "FindWindowExW", "GetWindowTextW", "GetWindowThreadProcessId", "PostMessageW",
             "OpenProcess", "QueryFullProcessImageNameW", "CloseHandle", "GetCursorPos",
             "RoInitialize", "RoGetActivationFactory", "WindowsCreateString", "WindowsDeleteString",
@@ -18,7 +18,14 @@ Package {
             "SystemParametersInfoW", "GetSysColor", "GetAsyncKeyState", "WindowFromPoint",
             "GetAncestor", "GetClassNameW", "GetCurrentProcessId", "GetModuleHandleW", "GetProcAddress",
             "LocalAlloc", "LocalFree", "RtlMoveMemory", "DwmSetWindowAttribute",
+            // Linux: linux.blood.
+            "getpid", "unsetenv", "free", "blood_linux_stage_layer", "xcb_*",
         ]
+        // Blood's window library needs these as well. It cannot name them itself, see build.sh.
+        linux: Link {
+            libs: ["wayland-client", "xkbcommon", "xcb", "xcb-randr", "wgpu_native", "harfbuzz", "fontconfig", "freetype", "dbus-1", "m"]
+            ld_flags: ["-L/usr/local/lib"]
+        }
         windows: Link { libs: ["runtimeobject", "shcore"] }
     }
 }

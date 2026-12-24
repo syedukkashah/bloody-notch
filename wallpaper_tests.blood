@@ -1,0 +1,22 @@
+namespace blotch
+
+test "file addresses become paths" {
+    assert path_of("'file:///home/me/My%20Pictures/caf%C3%A9.jpg'\n") == "/home/me/My Pictures/caf\u{e9}.jpg"
+    assert path_of("'/usr/share/a.png'") == "/usr/share/a.png"
+    assert path_of("100%") == "100%"
+    assert path_of("''") == ""
+}
+
+test "KDE's picture comes from its wallpaper section" {
+    let settings = "[Containments][1][Applets][5]\nImage=no.png\n\n[Containments][1][Wallpaper][org.kde.image][General]\nFillMode=2\nImage=file:///home/me/sea.jpg\n"
+    assert kde_picture(settings) == "/home/me/sea.jpg"
+    assert kde_picture("[General]\nImage=no.png\n") == ""
+}
+
+test "Xfce's and Sway's pictures come out of command output" {
+    let xfce = "/backdrop/screen0/monitorDP-1/workspace0/image-style  5\n/backdrop/screen0/monitorDP-1/workspace0/last-image   /home/me/a b.png\n"
+    assert xfce_picture(xfce) == "/home/me/a b.png"
+    assert swaybg_picture("812 swaybg -o * -i /home/me/a b.png -m fill\n") == "/home/me/a b.png"
+    assert swaybg_picture("812 swaybg -c #101010\n") == ""
+    assert swaybg_picture("") == ""
+}

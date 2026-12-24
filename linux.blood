@@ -1,0 +1,139 @@
+/// Keeps the notch above the wallpaper and below every app on Linux, so it never covers one.
+///
+/// Wayland desktops with the layer-shell protocol (KDE, Sway, Hyprland, COSMIC) have a layer for
+/// exactly this. Elsewhere, GNOME included, the notch is an X11 window that asks the window
+/// manager for the same place.
+namespace blotch
+
+extern service Unix {
+    fn process_id() -> i32 = "getpid";
+    fn forget_variable(@ptr name: [u8]) -> i32 = "unsetenv";
+    /// Placement for the next window this thread opens on layer-shell, in the order of `LAYER`.
+    fn place_layer(@ptr request: [u32], count: u64) = "blood_linux_stage_layer";
+    fn free(memory: u64) = "free";
+    fn copy(@ptr mut to: [u8], address: u64, bytes: u64) -> u64 = "memcpy";
+    fn connect(display: u64, screen: u64) -> u64 = "xcb_connect";
+    fn broken(x: u64) -> i32 = "xcb_connection_has_error";
+    fn setup(x: u64) -> u64 = "xcb_get_setup";
+    /// Really returns a small struct. Its first field, the only one needed, is the first screen.
+    fn first_screen(setup: u64) -> u64 = "xcb_setup_roots_iterator";
+    fn atom(x: u64, only_existing: u8, length: u16, @ptr name: [u8]) -> u32 = "xcb_intern_atom";
+    fn atom_reply(x: u64, request: u32, error: u64) -> u64 = "xcb_intern_atom_reply";
+    fn tree(x: u64, window: u32) -> u32 = "xcb_query_tree";
+    fn tree_reply(x: u64, request: u32, error: u64) -> u64 = "xcb_query_tree_reply";
+    fn children(tree: u64) -> u64 = "xcb_query_tree_children";
+    fn children_count(tree: u64) -> i32 = "xcb_query_tree_children_length";
+    fn property(x: u64, remove: u8, window: u32, name: u32, kind: u32, offset: u32, words: u32) -> u32 = "xcb_get_property";
+    fn property_reply(x: u64, request: u32, error: u64) -> u64 = "xcb_get_property_reply";
+    fn property_value(property: u64) -> u64 = "xcb_get_property_value";
+    fn property_bytes(property: u64) -> i32 = "xcb_get_property_value_length";
+    fn set_property(x: u64, mode: u8, window: u32, name: u32, kind: u32, bits: u8, count: u32, @ptr words: [u32]) -> u32 = "xcb_change_property";
+    fn set_attributes(x: u64, window: u32, mask: u32, @ptr values: [u32]) -> u32 = "xcb_change_window_attributes";
+    fn next_event(x: u64) -> u64 = "xcb_poll_for_event";
+    fn flush(x: u64) -> i32 = "xcb_flush";
+}
+
+/// Layer-shell placement: the layer above the wallpaper, held to the top edge, no margins, clear of
+/// panels, no keyboard, on whichever screen the desktop picks.
+const LAYER: [u32; 9] = [1, 1, 0, 0, 0, 0, 0, 0, 0xFFFF_FFFF]
+
+const ATOM: u32 = 4
+const CARDINAL: u32 = 6
+const WM_HINTS: u32 = 35
+const OVERRIDE_REDIRECT: u32 = 0x200
+const EVENT_MASK: u32 = 0x800
+const ENTER_AND_LEAVE: u32 = 0x30
+const ENTER: u8 = 7
+const LEAVE: u8 = 8
+
+/// The notch's window as seen over a second connection to the X server.
+struct Perch {
+    /// 0 on layer-shell, which needs none of this.
+    x: u64 = 0
+    /// Whether the pointer is over the window.
+    inside: bool = true
+    /// Whether the window is where it should be, or as close as this desktop allows.
+    settled: bool = true
+}
+
+/// Picks layer-shell when the desktop has it, and X11 otherwise. Call before opening the notch.
+/// Returns whether it is layer-shell.
+fn choose_layer() -> bool needs { Unix, ui.WindowHost, ui.WaylandHost, std.sys.Env } {
+    if std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .None { return false }
+    let probe = ui.Window.open_layer(1.0, 1.0, "blotch", .Dark, .OverlayHud { start_hidden: true, ignores_mouse: true }, ui.WaylandOptions {})
+    let layered = probe.uses_layer_shell()
+    probe.close()
+    if layered {
+        Unix.place_layer(LAYER, 1)
+    } else if std.sys.Env.var_non_empty("DISPLAY") is .Some(_) {
+        // Without this the notch would open as an ordinary Wayland window, wherever the desktop likes.
+        let _ = Unix.forget_variable(std.bytes.of_str("WAYLAND_DISPLAY\0").view_of())
+    }
+    layered
+}
+
+priv fn word_at(address: u64) -> u32 needs { Unix } {
+    let b: [u8; 4] = [0; 4]
+    let _ = Unix.copy(mut b, address, 4)
+    b[0].to_u32() | (b[1].to_u32() << 8) | (b[2].to_u32() << 16) | (b[3].to_u32() << 24)
+}
+
+priv fn atom_named(x: u64, name: str) -> u32 needs { Unix } {
+    let reply = Unix.atom_reply(x, Unix.atom(x, 0, name.len().to_u16(), std.bytes.of_str(name).view_of()), 0)
+    if reply == 0 { return 0 }
+    defer Unix.free(reply)
+    word_at(reply + 8)
+}
+
+/// This program's window, or 0. It is still a direct child of the root, being hidden.
+priv fn hidden_window(x: u64) -> u32 needs { Unix } {
+    let pid_atom = atom_named(x, "_NET_WM_PID")
+    let tree = Unix.tree_reply(x, Unix.tree(x, word_at(Unix.first_screen(Unix.setup(x)))), 0)
+    if tree == 0 { return 0 }
+    defer Unix.free(tree)
+    for i in 0..Unix.children_count(tree).to_u64() {
+        let window = word_at(Unix.children(tree) + i * 4)
+        let pid = Unix.property_reply(x, Unix.property(x, 0, window, pid_atom, CARDINAL, 0, 1), 0)
+        if pid == 0 { continue }
+        let found = Unix.property_bytes(pid) == 4 && word_at(Unix.property_value(pid)) == Unix.process_id().to_u32()
+        Unix.free(pid)
+        if found { return window }
+    }
+    0
+}
+
+/// Hands the hidden X11 window to the window manager as a panel that stays below apps.
+/// Without a window manager to ask, it stays on top.
+fn Perch.settle() -> Perch needs { Unix } {
+    let x = Unix.connect(0, 0)
+    if x == 0 || Unix.broken(x) != 0 { return Perch {} }
+    let window = hidden_window(x)
+    if window == 0 { return Perch {} }
+    let kind: [u32; 1] = [atom_named(x, "_NET_WM_WINDOW_TYPE_DOCK")]
+    let _ = Unix.set_property(x, 0, window, atom_named(x, "_NET_WM_WINDOW_TYPE"), ATOM, 32, 1, kind)
+    let state: [u32; 4] = [
+        atom_named(x, "_NET_WM_STATE_BELOW"), atom_named(x, "_NET_WM_STATE_STICKY"),
+        atom_named(x, "_NET_WM_STATE_SKIP_TASKBAR"), atom_named(x, "_NET_WM_STATE_SKIP_PAGER"),
+    ]
+    let _ = Unix.set_property(x, 0, window, atom_named(x, "_NET_WM_STATE"), ATOM, 32, 4, state)
+    // Only the first hint is given: the notch never takes the keyboard.
+    let hints: [u32; 9] = [1, 0, 0, 0, 0, 0, 0, 0, 0]
+    let _ = Unix.set_property(x, 0, window, WM_HINTS, WM_HINTS, 32, 9, hints)
+    let attributes: [u32; 2] = [0, ENTER_AND_LEAVE]
+    let _ = Unix.set_attributes(x, window, OVERRIDE_REDIRECT | EVENT_MASK, attributes)
+    let _ = Unix.flush(x)
+    Perch { x, inside: false }
+}
+
+/// Catches up with the pointer entering and leaving, which Blood's X11 windows do not report.
+fn Perch.follow(mut p: Perch) needs { Unix } {
+    if p.x == 0 || Unix.broken(p.x) != 0 { return }
+    loop {
+        let event = Unix.next_event(p.x)
+        if event == 0 { return }
+        let kind = (word_at(event) & 0x7F).to_u8()
+        if kind == ENTER { p.inside = true }
+        if kind == LEAVE { p.inside = false }
+        Unix.free(event)
+    }
+}

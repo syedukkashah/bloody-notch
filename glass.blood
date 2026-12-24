@@ -98,6 +98,8 @@ priv fn set_blur(window: u64, on: bool) needs { Glass } {
 /// whole window whatever is drawn on it, so a glass window has to be exactly the size of the notch.
 /// Returns whether the window was there to change.
 fn apply_look(look: Look) -> bool needs { Glass, Win32 } {
+    // On Linux only the desktop can blur behind a window, so glass is just see-through there.
+    if !std.os.windows() { return true }
     let window = own_window()
     if window == 0 { return false }
     let corners: [u32; 1] = [if look is .Glass { DWMWCP_ROUND } else { DWMWCP_DEFAULT }]

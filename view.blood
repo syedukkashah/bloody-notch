@@ -58,12 +58,21 @@ struct State {
     open: bool = false
     /// When the card last closed.
     closed_ms: i64 = 0
-    /// Size of the shape in the last frame, while it is still moving to `shape`.
-    drawn: ui.app.Size = PILL
-    /// Whether an app reaches the screen edge here, such as a maximised browser with its tabs.
+    drawn: Drawn = Drawn {}
+    /// Whether an app reaches the screen edge here, such as a maximised browser with its tabs. On
+    /// Linux, whether the window has yet to be put below the apps.
     crowded: bool = false
     /// When a pointer resting on the screen edge will open the card of a crowded notch.
     opens_at: Option<i64> = .None
+}
+
+/// What the last frame showed.
+@derive(Copy, Eq)
+struct Drawn {
+    /// Size of the shape, which may still be moving to `shape`.
+    size: ui.app.Size = PILL
+    /// Whether the pointer was on the shape. Only Linux needs this: Windows tells where the pointer is.
+    hovered: bool = false
 }
 
 @derive(Copy, Eq)
@@ -85,6 +94,9 @@ fn shape(s: State) -> ui.app.Size {
     }
 }
 
+/// Whether Windows blurs what is behind the notch, which decides its size and corners.
+fn is_frosted(s: State) -> bool { std.os.windows() && s.look is .Glass }
+
 /// Whether the card is showing or still shrinking.
 priv fn is_unfolded(s: State) -> bool { s.open || s.now_ms < s.closed_ms + CLOSING_MS }
 
@@ -94,8 +106,10 @@ fn is_visible(s: State) -> bool { !s.crowded || is_unfolded(s) }
 /// Size of the window. It holds the largest card until a closing one has finished shrinking.
 fn window_size(s: State) -> ui.app.Size {
     // The blur fills the window, so a glass window follows the shape exactly.
-    if s.look is .Glass { return ui.app.Size.new(s.drawn.w, s.drawn.h + LIFT) }
-    let body = if is_unfolded(s) { CARD_WITH_PLAYER } else { PILL }
+    if is_frosted(s) { return ui.app.Size.new(s.drawn.size.w, s.drawn.size.h + LIFT) }
+    // On Linux it never changes. There the pointer is only known relative to the window, and a window
+    // that grows under a resting pointer would lose it. It lies below the apps, so it blocks none.
+    let body = if std.os.linux() || is_unfolded(s) { CARD_WITH_PLAYER } else { PILL }
     ui.app.Size.new(body.w + 2.0 * EAR, body.h)
 }
 
@@ -314,28 +328,34 @@ priv fn draw_card(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// Draws the notch and returns the size of its shape in this frame.
-fn draw(s: State, mut v: ui.View<Msg>) -> ui.app.Size {
+fn draw(s: State, mut v: ui.View<Msg>) -> Drawn {
     let target = shape(s)
     let w = v.spring("w", target.w, ui.motion.SETTLE)
     let h = v.spring("h", target.h, ui.motion.SETTLE)
     let glass = s.look is .Glass
-    let radius: f32 = if glass { GLASS_CORNER } else if s.open { 26.0 } else { 14.0 }
-    let body_w: ui.Sizing = if glass { .Fill } else { .Fixed { pt: w } }
-    let body_h: ui.Sizing = if glass { .Fill } else { .Fixed { pt: h } }
-    let edge = v.style(ui.Style { pad: ui.Insets { top: if glass { LIFT } else { 0.0 }, left: 0.0, right: 0.0, bottom: 0.0 } })
+    let frosted = is_frosted(s)
+    let radius: f32 = if frosted { GLASS_CORNER } else if s.open { 26.0 } else { 14.0 }
+    let body_w: ui.Sizing = if frosted { .Fill } else { .Fixed { pt: w } }
+    let body_h: ui.Sizing = if frosted { .Fill } else { .Fixed { pt: h } }
+    let edge = v.style(ui.Style { pad: ui.Insets { top: if frosted { LIFT } else { 0.0 }, left: 0.0, right: 0.0, bottom: 0.0 } })
     let body = v.style(ui.Style {
         bg: .Some(s.colors.night), clip_children: true
         radii: .Some(ui.CornerRadii { bl: radius, br: radius })
         // A faint rim, as light catches the edge of glass.
         border_w: if glass { 1.0 } else { 0.0 }, border: .Some(s.colors.mist.with_alpha(0.25))
     })
+    let hovered = false
     v.row("edge", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Center, style: edge }) { mut v =>
         if !glass { draw_ear(s.colors, mut v, "left ear", 0.0) }
         v.col("body", ui.Box { w: body_w, h: body_h, style: body }) { mut v =>
+            if std.os.linux() {
+                // Only something that can be clicked notices the pointer.
+                v.on_click(.Tick)
+                hovered = v.hover_within(v.last_id())
+            }
             if s.open { draw_card(s, mut v) } else { draw_pill(s, mut v) }
         }
         if !glass { draw_ear(s.colors, mut v, "right ear", EAR) }
     }
-    ui.app.Size.new(w, h)
+    Drawn { size: ui.app.Size.new(w, h), hovered }
 }

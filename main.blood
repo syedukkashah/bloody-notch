@@ -35,7 +35,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     let size = window_size(s)
     let origin: Option<ui.app.Point> = if s.screen is .Some(at) {
-        .Some(ui.app.Point.new(at.x - size.w / 2.0, if s.look is .Glass { at.y - LIFT } else { at.y }))
+        .Some(ui.app.Point.new(at.x - size.w / 2.0, if is_frosted(s) { at.y - LIFT } else { at.y }))
     } else {
         .None
     }
@@ -51,7 +51,9 @@ priv fn screen_of(host: u64) -> Option<Screen> needs { ui.WindowHost } {
     let slot: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
     if ui.WindowHost.window_display(host, mut slot) != 1 { return .None }
     let frame = slot[0].frame.to_array()
-    .Some(Screen { x: frame[0] + frame[2] / 2.0, y: frame[1], scale: slot[0].scale })
+    // Linux desktops often have a panel along the top, and the notch hangs from that.
+    let top = if std.os.linux() { slot[0].visible.to_array()[1] } else { frame[1] }
+    .Some(Screen { x: frame[0] + frame[2] / 2.0, y: top, scale: slot[0].scale })
 }
 
 /// Whether the pixel (`px`, `py`) is on a shape of `size` hanging from the top of `screen`.
@@ -108,8 +110,12 @@ priv fn follow_pointer(mut s: State) needs { Win32 } {
     } else {
         is_over(screen, shape(s), point[0], point[1])
     }
-    if s.open && !over { s.closed_ms = s.now_ms }
-    s.open = over
+    set_open(mut s, over)
+}
+
+priv fn set_open(mut s: State, open: bool) {
+    if s.open && !open { s.closed_ms = s.now_ms }
+    s.open = open
 }
 
 /// Refreshes `usage` until `stop` is set.
@@ -139,19 +145,24 @@ priv fn upload(mut w: ui.Window, old: ui.ImageId, pixels: Vec<u8>, side: u32) ->
 
 /// Shows the notch until the user quits it.
 priv fn run_notch(assets: str, settings: str, usage: Mutex<Usage>, now: Mutex<NowPlaying>, colors: Mutex<Palette>)
-    needs { std.sys.Clock, std.sys.Fs, ui.WindowHost, Win32, Glass } {
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.WaylandHost, Win32, Glass, Unix } {
+    let layered = std.os.linux() && choose_layer()
     let runner = ui.app.Runner.open<Win, Msg>()
     defer runner.close()
     let fonts = ui.app.FontSet.new()
-    fonts.add(ICON_FACE, "Segoe MDL2 Assets")
-    fonts.add(TEXT_FACE, std.path.join(assets, "inter\\Inter-Medium.ttf"))
-    fonts.add(BOLD_FACE, std.path.join(assets, "inter\\Inter-SemiBold.ttf"))
+    // The bundled icons have the same codes as the ones that come with Windows.
+    fonts.add(ICON_FACE, if std.os.windows() { "Segoe MDL2 Assets" } else { std.path.join(assets, "icons/Icons.otf") })
+    fonts.add(TEXT_FACE, std.path.join(assets, "inter/Inter-Medium.ttf"))
+    fonts.add(BOLD_FACE, std.path.join(assets, "inter/Inter-SemiBold.ttf"))
     runner.set_fonts(move fonts)
     let saved = load_look(settings)
     let s = State { look: saved }
     // The look the window has been given, which starts out as the plain one.
     let applied: Look = .Adaptive
-    let drawn = Mutex.new(PILL)
+    let drawn = Mutex.new(Drawn {})
+    // Layer-shell has the window in place from the start.
+    let perch = Perch { settled: layered }
+    let player: Option<Player> = .None
     let claude = load_icon(std.path.join(assets, "claude.png"))
     let seen: u64 = 0
     loop {
@@ -159,8 +170,15 @@ priv fn run_notch(assets: str, settings: str, usage: Mutex<Usage>, now: Mutex<No
         let matched = colors.with { mut c => c }
         s.colors = if s.look is .Glass { matched.glazed() } else { matched }
         s.now_ms = std.sys.Clock.wall().ns / 1_000_000
-        s.player = find_player()
-        follow_pointer(mut s)
+        if std.os.linux() {
+            s.player = player.clone()
+            s.crowded = !perch.settled
+            perch.follow()
+            set_open(mut s, s.drawn.hovered && perch.inside)
+        } else {
+            s.player = find_player()
+            follow_pointer(mut s)
+        }
         if !runner.next(mut s, shell, { _w, s, mut v =>
             let size = draw(s, mut v)
             drawn.with { mut d => d = size }
@@ -189,12 +207,20 @@ priv fn run_notch(assets: str, settings: str, usage: Mutex<Usage>, now: Mutex<No
                     s.small_cover = ui.ImageId.none()
                 }
                 s.song = n.song.clone()
+                player = n.player.clone()
                 seen = n.version
             }
         }
         s.screen = screen_of(runner.window_handle(.Notch))
+        if std.os.linux() && !perch.settled { perch = Perch.settle() }
     }
     let _ = Mutex.into_inner(move drawn)
+}
+
+/// The folder where programs keep their settings.
+priv fn config_folder() -> str needs { std.sys.Env } {
+    if std.os.windows() { return std.sys.Env.var_non_empty("APPDATA") ?? "" }
+    std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? std.path.join(std.sys.Env.var_non_empty("HOME") ?? "", ".config")
 }
 
 pub fn main() {
@@ -202,9 +228,10 @@ pub fn main() {
         let paths = Paths.from_env()
         let program = try { std.sys.Process.self_path()? } catch { _ => "" }
         let assets = std.path.join(std.path.parent(program) ?? ".", "assets")
-        let app_data = std.sys.Env.var_non_empty("APPDATA") ?? ""
-        let settings = std.path.join(app_data, "blotch")
-        let wallpaper = std.path.join(app_data, "Microsoft\\Windows\\Themes\\TranscodedWallpaper")
+        let config = config_folder()
+        let settings = std.path.join(config, "blotch")
+        let place = Place { desktop: std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "", config: config.clone() }
+        if std.os.windows() { place.copy = std.path.join(config, "Microsoft\\Windows\\Themes\\TranscodedWallpaper") }
         let usage = Mutex.new(Usage {})
         let colors = Mutex.new(Palette.plain())
         let now = Mutex.new(NowPlaying {})
@@ -212,11 +239,17 @@ pub fn main() {
         scope {
             let fetching = fork { keep_fetching(paths, usage, stop) }
             // Windows Runtime methods are called by address, which Blood counts as unsafe.
-            let listening = fork { provide { std.Unsafe } { provide { WinRt } { keep_listening(now, stop) } } }
-            let matching = fork { provide { Desktop } { keep_matching(wallpaper, colors, stop) } }
+            let listening = fork {
+                if std.os.linux() {
+                    keep_asking_spotify(now, stop)
+                } else {
+                    provide { std.Unsafe } { provide { WinRt } { keep_listening(now, stop) } }
+                }
+            }
+            let matching = fork { provide { Desktop } { keep_matching(place, colors, stop) } }
             // The blur is switched on through a method called by address.
             provide { std.Unsafe } {
-                provide { ui.WindowHost, Win32, Glass } { run_notch(assets, settings, usage, now, colors) }
+                provide { ui.WindowHost, ui.WaylandHost, Win32, Glass, Unix } { run_notch(assets, settings, usage, now, colors) }
             }
             stop.notify_all()
             std.tasks.Task.join_ok(move fetching)

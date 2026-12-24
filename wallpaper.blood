@@ -1,0 +1,82 @@
+/// Finds the desktop picture on Linux, where every desktop environment keeps it somewhere else.
+namespace blotch
+
+/// Turns a `file://` address, or a plain path, into a path.
+fn path_of(address: str) -> str {
+    let bare = std.text.trim(address)
+    if bare.starts_with("'") && bare.ends_with("'") && bare.len() > 1 { return path_of(bare[1..bare.len() - 1]) }
+    if !bare.starts_with("file://") { return bare.clone() }
+    let escaped = bare[7..bare.len()]
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < escaped.len() {
+        if escaped.byte(i) == '%' && i + 2 < escaped.len() && hex(escaped.byte(i + 1)) is .Some(high) && hex(escaped.byte(i + 2)) is .Some(low) {
+            bytes.push(high * 16 + low)
+            i += 3
+        } else {
+            bytes.push(escaped.byte(i))
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+priv fn hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// The picture in KDE's desktop settings file.
+fn kde_picture(settings: str) -> str {
+    let in_wallpaper = false
+    for line in settings.split("\n") {
+        if line.starts_with("[") { in_wallpaper = line.contains("[Wallpaper][org.kde.image]") }
+        if in_wallpaper && line.starts_with("Image=") { return path_of(line[6..line.len()]) }
+    }
+    ""
+}
+
+/// The picture in the output of `xfconf-query --list --verbose`.
+fn xfce_picture(properties: str) -> str {
+    for line in properties.split("\n") {
+        // The name and its value are padded into columns.
+        if line.contains("/last-image ") { return std.text.trim(line[(line.find(" ") ?? 0)..line.len()]) }
+    }
+    ""
+}
+
+/// The picture in a `swaybg` command line, as Sway starts it for its `bg` setting.
+fn swaybg_picture(command: str) -> str {
+    let line = command[0..(command.find("\n") ?? command.len())]
+    if !line.contains(" -i ") { return "" }
+    let rest = line[(line.find(" -i ") ?? 0) + 4..line.len()]
+    // Another option ends the path, which may itself hold spaces.
+    let end = rest.len()
+    for option in [" -m ", " -o ", " -c "] { end = std.num.min<u64>(end, rest.find(option) ?? end) }
+    std.text.trim(rest[0..end])
+}
+
+/// Path of the current wallpaper, or empty when this desktop does not tell.
+/// `desktop` is `XDG_CURRENT_DESKTOP` and `config` the folder for settings.
+fn linux_picture(desktop: str, config: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if desktop.contains("KDE") {
+        let settings = std.path.join(config, "plasma-org.kde.plasma.desktop-appletsrc")
+        return whole_picture(kde_picture(try { std.sys.Fs.read_text(settings)? } catch { _ => "" }))
+    }
+    if desktop.contains("XFCE") { return xfce_picture(ask("xfconf-query", ["--channel", "xfce4-desktop", "--list", "--verbose"])) }
+    if desktop.contains("Cinnamon") { return path_of(ask("gsettings", ["get", "org.cinnamon.desktop.background", "picture-uri"])) }
+    if desktop.contains("MATE") { return path_of(ask("gsettings", ["get", "org.mate.background", "picture-filename"])) }
+    let swaybg = swaybg_picture(ask("pgrep", ["-a", "-x", "swaybg"]))
+    if swaybg.len() > 0 { return swaybg }
+    let dark = ask("gsettings", ["get", "org.gnome.desktop.interface", "color-scheme"]).contains("prefer-dark")
+    path_of(ask("gsettings", ["get", "org.gnome.desktop.background", if dark { "picture-uri-dark" } else { "picture-uri" }]))
+}
+
+/// KDE's own wallpapers are folders holding one picture in several sizes. Any size will do.
+priv fn whole_picture(path: str) -> str needs { std.sys.Fs } {
+    let folder = std.path.join(path, "contents/images")
+    let sizes = try { std.sys.Fs.list(folder)? } catch { _ => return path.clone() }
+    if sizes.len() == 0 { path.clone() } else { std.path.join(folder, sizes[0].name) }
+}

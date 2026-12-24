@@ -1,0 +1,14 @@
+namespace blotch
+
+const TRACK_REPLY: str = "{\"type\":\"a{sv}\",\"data\":[{\"PlaybackStatus\":{\"type\":\"s\",\"data\":\"Playing\"},\"Metadata\":{\"type\":\"a{sv}\",\"data\":{\"mpris:length\":{\"type\":\"t\",\"data\":209000000},\"mpris:artUrl\":{\"type\":\"s\",\"data\":\"https://i.scdn.co/image/ab67\"},\"xesam:album\":{\"type\":\"s\",\"data\":\"DECIDE\"},\"xesam:artist\":{\"type\":\"as\",\"data\":[\"Djo\",\"Other\"]},\"xesam:title\":{\"type\":\"s\",\"data\":\"Figure You Out\"}}}}]}"
+
+test "a track is read out of a D-Bus reply" {
+    let t = Track.parse(std.bytes.of_str(TRACK_REPLY).view_of())?
+    assert t == Track { playing: true, title: "Figure You Out", artist: "Djo", album: "DECIDE", cover_url: "https://i.scdn.co/image/ab67" }
+}
+
+test "a player with nothing loaded has an empty track" {
+    let reply = "{\"type\":\"a{sv}\",\"data\":[{\"PlaybackStatus\":{\"type\":\"s\",\"data\":\"Stopped\"},\"Metadata\":{\"type\":\"a{sv}\",\"data\":{}}}]}"
+    let t = Track.parse(std.bytes.of_str(reply).view_of())?
+    assert t == Track { playing: false, title: "", artist: "", album: "", cover_url: "" }
+}

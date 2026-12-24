@@ -64,31 +64,12 @@ pub struct Paths {
 }
 
 pub fn Paths.from_env() -> Paths needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty(if std.os.windows() { "USERPROFILE" } else { "HOME" }) ?? ""
+    let config = std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR") ?? std.path.join(home, ".claude")
+    let credentials = std.path.join(config, ".credentials.json")
+    if !std.os.windows() { return Paths { curl: "curl", credentials } }
     let windows = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
-    let home = std.sys.Env.var_non_empty("USERPROFILE") ?? ""
-    let config = std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR") ?? "${home}\\.claude"
-    Paths { curl: "${windows}\\System32\\curl.exe", credentials: "${config}\\.credentials.json" }
-}
-
-priv fn run_curl(curl: str, config: str) -> std.bytes.Bytes needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command(curl)
-    // `--disable` must come first: it keeps a personal .curlrc out of this request.
-    std.sys.arg(mut cmd, "--disable")
-    std.sys.arg(mut cmd, "--config")
-    std.sys.arg(mut cmd, "-")
-    let options = std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() }
-    let child = std.sys.spawn_io(cmd, options)?
-    let output = std.bytes.Bytes.new()
-    try {
-        let bytes = std.bytes.of_str(config)
-        child.write_all(bytes.view_of())?
-        child.close_stdin()
-        while child.read_stdout_some(mut output)? > 0 {}
-    } catch {
-        e => { std.sys.IoChild.abort(move child); fail e }
-    }
-    let _ = std.sys.IoChild.wait(move child)?
-    output
+    Paths { curl: "${windows}\\System32\\curl.exe", credentials }
 }
 
 /// Reads the login and asks Anthropic for the current limits. Blocks for up to 20 seconds.
@@ -96,6 +77,9 @@ pub fn fetch_limits(paths: Paths) -> Limits
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Problem } {
     let credentials = try { std.sys.Fs.read(paths.credentials)? } catch { _ => fail Problem.SignedOut }
     let token = access_token(credentials.view_of(), std.sys.Clock.wall().ns / 1_000_000)?
-    let output = try { run_curl(paths.curl, curl_config(token))? } catch { _ => fail Problem.Unavailable }
+    let output = try {
+        // `--disable` must come first: it keeps a personal .curlrc out of this request.
+        run(paths.curl, ["--disable", "--config", "-"], curl_config(token))?
+    } catch { _ => fail Problem.Unavailable }
     read_reply(output.view_of())?
 }
