@@ -1,0 +1,117 @@
+/// A notch at the top of the screen with the Claude limits and, while Spotify is open, its controls.
+namespace notch
+
+/// The usage endpoint throttles frequent callers, so ask sparingly.
+const FETCH_EVERY_NS: u64 = 180_000_000_000
+
+/// Where the notch hangs and how the display scales points to pixels.
+@derive(Copy, Eq)
+struct Screen {
+    /// Middle of the display's top edge, in points.
+    x: f32
+    y: f32
+    scale: f32
+}
+
+@derive(Copy, Eq)
+enum Win { Notch }
+
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Tick => ()
+        .Control(command) => { s.command = .Some(command) }
+        .Quit => cmds.quit()
+    }
+}
+
+priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    let size = window_size(s)
+    let origin: Option<ui.app.Point> = if s.screen is .Some(at) {
+        .Some(ui.app.Point.new(at.x - size.w / 2.0, at.y))
+    } else {
+        .None
+    }
+    sh.window_with(.Notch, "Claude limits", ui.app.WindowSpec { kind: .OverlayHud { size, origin } })
+    sh.on_close(.Quit)
+    // Follows the pointer, moves the music bars and picks up fresh limits.
+    sh.every("tick", std.time.millis(100), .Tick)
+}
+
+/// The display holding window `host`.
+priv fn screen_of(host: u64) -> Option<Screen> needs { ui.WindowHost } {
+    if host == 0 { return .None }
+    let slot: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
+    if ui.WindowHost.window_display(host, mut slot) != 1 { return .None }
+    let frame = slot[0].frame.to_array()
+    .Some(Screen { x: frame[0] + frame[2] / 2.0, y: frame[1], scale: slot[0].scale })
+}
+
+/// Whether the pixel (`px`, `py`) is on a shape of `size` hanging from the top of `screen`.
+fn is_over(screen: Screen, size: ui.app.Size, px: i32, py: i32) -> bool {
+    let x = px.to_f32() / screen.scale - screen.x
+    let y = py.to_f32() / screen.scale - screen.y
+    std.f32.abs(x) <= size.w / 2.0 && y >= 0.0 && y <= size.h
+}
+
+/// Opens the card while the pointer is on the notch and closes it once the pointer leaves.
+priv fn follow_pointer(mut s: State) needs { Win32 } {
+    let .Some(screen) = s.screen else { return }
+    let point: [i32; 2] = [0; 2]
+    if Win32.cursor_position(mut point) == 0 { return }
+    let over = is_over(screen, shape(s), point[0], point[1])
+    if s.open && !over { s.closed_ms = s.now_ms }
+    s.open = over
+}
+
+/// Refreshes `usage` until `stop` is set.
+priv fn keep_fetching(paths: Paths, usage: Mutex<Usage>, stop: std.sync.WaitFlag)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    loop {
+        let result: Result<Limits, Problem> = try { .Ok(fetch_limits(paths)?) } catch { p => .Err(p) }
+        usage.with { mut u =>
+            match result {
+                .Ok(limits) => { u = Usage { limits: .Some(limits), problem: .None } }
+                .Err(p) => { u.problem = .Some(p) }
+            }
+        }
+        if stop.wait_timeout(FETCH_EVERY_NS) { break }
+    }
+}
+
+/// Shows the notch until the user quits it.
+priv fn run_notch(usage: Mutex<Usage>) needs { std.sys.Clock, ui.WindowHost, Win32 } {
+    let runner = ui.app.Runner.open<Win, Msg>()
+    defer runner.close()
+    let fonts = ui.app.FontSet.new()
+    fonts.add(ICON_FACE, "Segoe MDL2 Assets")
+    runner.set_fonts(move fonts)
+    let s = State {}
+    loop {
+        s.usage = usage.with { mut u => u }
+        s.now_ms = std.sys.Clock.wall().ns / 1_000_000
+        s.player = find_player(s.player)
+        follow_pointer(mut s)
+        if !runner.next(mut s, shell, { _w, s, mut v => draw(s, mut v) }, update) { break }
+        if s.command is .Some(command) {
+            if s.player is .Some(p) { p.send(command) }
+            s.command = .None
+        }
+        s.screen = screen_of(runner.window_handle(.Notch))
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let paths = Paths.from_env()
+        let usage = Mutex.new(Usage {})
+        let stop = std.sync.WaitFlag.new()
+        scope {
+            let fetching = fork { keep_fetching(paths, usage, stop) }
+            provide { ui.WindowHost, Win32 } { run_notch(usage) }
+            stop.notify_all()
+            std.tasks.Task.join_ok(move fetching)
+        }
+        std.sync.WaitFlag.close(move stop)
+        let _ = Mutex.into_inner(move usage)
+    }
+}

@@ -1,0 +1,41 @@
+namespace notch
+
+priv fn token_from(json: str, now_ms: i64) -> Result<str, Problem> {
+    let bytes = std.bytes.of_str(json)
+    try { .Ok(access_token(bytes.view_of(), now_ms)?) } catch { p => .Err(p) }
+}
+
+priv fn reply_from(output: str) -> Result<Limits, Problem> {
+    let bytes = std.bytes.of_str(output)
+    try { .Ok(read_reply(bytes.view_of())?) } catch { p => .Err(p) }
+}
+
+test "reads a live token" {
+    assert token_from("{\"claudeAiOauth\":{\"accessToken\":\"sk-ant_1\",\"expiresAt\":2000}}", 1000) == .Ok("sk-ant_1")
+}
+
+test "an expired, missing or unreadable login is signed out" {
+    assert token_from("{\"claudeAiOauth\":{\"accessToken\":\"t\",\"expiresAt\":1000}}", 1000) == .Err(.SignedOut)
+    assert token_from("{}", 1000) == .Err(.SignedOut)
+    assert token_from("nope", 1000) == .Err(.SignedOut)
+}
+
+test "a token cannot add lines to the curl config" {
+    assert token_from("{\"claudeAiOauth\":{\"accessToken\":\"t\\\"\\nurl = x\",\"expiresAt\":2000}}", 1000) == .Err(.SignedOut)
+}
+
+test "the curl config names the token once" {
+    let config = curl_config("abc")
+    assert config.contains("header = \"Authorization: Bearer abc\"\n")
+    assert config.contains("write-out = \"%{http_code}\"\n")
+}
+
+test "reply status decides the outcome" {
+    assert reply_from("{\"five_hour\":{\"utilization\":5.0,\"resets_at\":null}}200")
+        == .Ok(Limits { session: .Some(Limit { percent: 5.0, resets_at: .None }), weekly: .None })
+    assert reply_from("{}401") == .Err(.SignedOut)
+    assert reply_from("{}429") == .Err(.Unavailable)
+    assert reply_from("<html>200") == .Err(.Unavailable)
+    assert reply_from("000") == .Err(.Unavailable)
+    assert reply_from("") == .Err(.Unavailable)
+}

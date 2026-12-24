@@ -1,0 +1,79 @@
+/// Claude usage limits: decoding the usage reply and phrasing it for the notch.
+namespace notch
+
+/// How close a limit is to running out.
+@derive(Copy, Eq, Show)
+pub enum Level {
+    Normal
+    Warning
+    Critical
+}
+
+/// One rolling usage window.
+@derive(Copy, Eq, Show)
+pub struct Limit {
+    /// Percent used, 0 to 100.
+    pub percent: f64
+    /// When the window resets, in Unix seconds. `.None` until the window has started.
+    pub resets_at: Option<i64>
+}
+
+/// The limits the notch shows. A window the account does not have is `.None`.
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    pub session: Option<Limit>
+    pub weekly: Option<Limit>
+}
+
+const WARNING_PERCENT: f64 = 75.0
+const CRITICAL_PERCENT: f64 = 90.0
+
+pub fn Limit.level(l: Limit) -> Level {
+    if l.percent >= CRITICAL_PERCENT {
+        .Critical
+    } else if l.percent >= WARNING_PERCENT {
+        .Warning
+    } else {
+        .Normal
+    }
+}
+
+priv fn clamp_percent(p: f64) -> f64 {
+    if p > 100.0 { 100.0 } else if p > 0.0 { p } else { 0.0 }
+}
+
+priv fn read_limit(root: std.json.Cursor, key: str) -> Option<Limit> fails { std.json.Bad, std.Malformed } {
+    let .Some(window) = root.opt_field(key)? else { return .None }
+    let .Some(percent) = window.opt_f64("utilization")? else { return .None }
+    let resets_at: Option<i64> = .None
+    if window.opt_str("resets_at")? is .Some(text) {
+        resets_at = .Some(std.time.parse_rfc3339(text)?.ns / 1_000_000_000)
+    }
+    .Some(Limit { percent: clamp_percent(percent), resets_at })
+}
+
+/// Decodes the body of `GET /api/oauth/usage`.
+pub fn Limits.parse(body: [u8]) -> Limits fails { std.json.Bad, std.Malformed } {
+    let root = std.json.Cursor.new(body)
+    Limits {
+        session: read_limit(root, "five_hour")?
+        weekly: read_limit(root, "seven_day")?
+    }
+}
+
+/// Time left until `resets_at`, such as `3d 4h`, `2h 05m`, `12m` or `now`.
+pub fn countdown(resets_at: i64, now: i64) -> str {
+    if resets_at <= now { return "now" }
+    // Round up, so the last minute reads "1m" and not "0m".
+    let minutes = (resets_at - now + 59) / 60
+    let days = minutes / 1440
+    let hours = minutes / 60 % 24
+    let mins = minutes % 60
+    if days > 0 {
+        "${days}d ${hours}h"
+    } else if hours > 0 {
+        if mins < 10 { "${hours}h 0${mins}m" } else { "${hours}h ${mins}m" }
+    } else {
+        "${mins}m"
+    }
+}
