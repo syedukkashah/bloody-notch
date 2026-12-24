@@ -1,6 +1,9 @@
 /// Runs the small system programs the notch relies on.
 namespace blotch
 
+/// How paths are written on this system. Blood's `std.path` functions assume Linux unless told.
+fn path_style() -> std.path.PathFlavor { if std.os.windows() { .Windows } else { .Posix } }
+
 /// Runs `program`, feeds it `input` and returns what it prints. Its errors are thrown away.
 fn run(program: str, args: [str], input: str) -> std.bytes.Bytes needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)

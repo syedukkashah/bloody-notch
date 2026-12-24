@@ -355,7 +355,7 @@ pub fn main() {
         }
         let paths = Paths.from_env()
         let program = try { std.sys.Process.self_path()? } catch { _ => "" }
-        let assets = std.path.join(std.path.parent(program) ?? ".", "assets")
+        let assets = std.path.join(std.path.parent_in(path_style(), program) ?? ".", "assets")
         let config = config_folder()
         let settings = std.path.join(config, "blotch")
         let place = Place { desktop: std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "", config: config.clone() }

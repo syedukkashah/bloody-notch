@@ -39,3 +39,10 @@ test "reply status decides the outcome" {
     assert reply_from("000") == .Err(.Unavailable)
     assert reply_from("") == .Err(.Unavailable)
 }
+
+test "paths are read the way this system writes them" {
+    let program = if std.os.windows() { "C:\\Tools\\blotch.exe" } else { "/opt/blotch" }
+    assert std.path.is_abs_in(path_style(), program)
+    assert (std.path.parent_in(path_style(), program) ?? "") == (if std.os.windows() { "C:\\Tools" } else { "/opt" })
+    assert !std.path.is_abs_in(path_style(), "tools")
+}
