@@ -1,10 +1,18 @@
-# Builds blotch.exe. Tools live in D:\blood-tools; set BLOOD_TOOLS to use another folder.
+# Builds blotch.exe with the installed Blood, or with portable tools when their folder has an env.ps1.
+# That folder is D:\blood-tools, or the one BLOOD_TOOLS names.
 $ErrorActionPreference = 'Stop'
 $tools = if ($env:BLOOD_TOOLS) { $env:BLOOD_TOOLS } else { 'D:\blood-tools' }
-. "$tools\env.ps1"
+if (Test-Path "$tools\env.ps1") { . "$tools\env.ps1" }
+if (-not (Get-Command blood -ErrorAction SilentlyContinue)) {
+    Write-Host 'Blood is not installed, or this window was opened before it was. README.md says how to install it.'
+    exit 1
+}
 Set-Location $PSScriptRoot
 $exe = "$PSScriptRoot\blotch.exe"
 
+# Downloads the packages in package.lock, unless they are there already.
+& blood pkg fetch
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & blood build blotch.main -o $exe
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
