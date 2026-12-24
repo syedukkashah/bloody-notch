@@ -2,11 +2,12 @@ namespace blotch
 
 test "the pointer is over the notch only inside its shape" {
     let screen = Screen { x: 768.0, y: 0.0, scale: 1.25 }
-    assert is_over(screen, PILL, 960, 0)
-    assert is_over(screen, PILL, 960 + 124, 39)
-    assert !is_over(screen, PILL, 960 + 127, 10)
-    assert !is_over(screen, PILL, 960, 42)
-    assert !is_over(screen, PILL, 960, -1)
+    let pill = ui.app.Size.new(200.0, 32.0)
+    assert is_over(screen, pill, 960, 0)
+    assert is_over(screen, pill, 960 + 124, 39)
+    assert !is_over(screen, pill, 960 + 127, 10)
+    assert !is_over(screen, pill, 960, 42)
+    assert !is_over(screen, pill, 960, -1)
 }
 
 test "an app beside the notch crowds it, the desktop does not" {

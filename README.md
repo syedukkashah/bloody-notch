@@ -11,6 +11,7 @@ A desktop notch written in [Blood](https://github.com/anomalyco/blood), for the 
 - It finds the AI agents you are signed in to by itself, and shows how much of their limits is used: Claude, Codex, Gemini, Cursor, Grok Bot, Grok and Muse.
 - The pill shows one agent. Hover to see its limits and when they reset, and click another agent's icon to switch to it. The ring around each icon fills with its tightest limit, and turns red near the end.
 - While Spotify is open, the card also shows the song and its cover, with previous, play/pause and next buttons.
+- The pill and the card show how busy the processor and the graphics card are and how full the memory is. The card adds temperatures. With two graphics cards, it shows the busier one. On Windows, the processor's temperature comes from the PC's own sensor zone, which some PCs lack. On Linux, only some graphics drivers tell their load, mainly AMD's.
 - It takes its colours from the desktop wallpaper and follows it when it changes.
 - It shows over the desktop and hides while an app reaches the top of the screen, so it never covers browser tabs. To open the card over an app, rest the pointer on the middle of the top edge.
 - When it starts, it greets you with a line that suits the time of day.

@@ -1,0 +1,48 @@
+namespace blotch
+
+test "a graphics card is as busy as its busiest part" {
+    let readings: Vec<Reading> = [
+        Reading { name: "pid_1_luid_0x0_0xA_phys_0_eng_0_engtype_3D", value: 20.0 }
+        Reading { name: "pid_2_luid_0x0_0xA_phys_0_eng_0_engtype_3D", value: 15.0 }
+        Reading { name: "pid_2_luid_0x0_0xA_phys_0_eng_1_engtype_Copy", value: 30.0 }
+        Reading { name: "pid_1_luid_0x0_0xB_phys_0_eng_0_engtype_3D", value: 10.0 }
+    ]
+    assert busiest(readings.view_of()) == .Some(Busiest { card: 10, percent: 35.0 })
+    readings.push(Reading { name: "pid_3_luid_0x0_0xA_phys_0_eng_0_engtype_3D", value: 90.0 })
+    assert busiest(readings.view_of()) == .Some(Busiest { card: 10, percent: 100.0 })
+    let far: Vec<Reading> = [Reading { name: "pid_3_luid_0x00000002_0x0001D1b2_phys_0_eng_0_engtype_3D", value: 1.0 }]
+    assert busiest(far.view_of()) == .Some(Busiest { card: 0x2_0001_D1B2, percent: 1.0 })
+    let none: Vec<Reading> = []
+    assert busiest(none.view_of()) is .None
+}
+
+test "the processor's load is the share of ticks that were not idle" {
+    let before = read_ticks("cpu  100 0 50 800 50 0 0 0 7 0\ncpu0 1 1 1 1")
+    assert before == Ticks { idle: 850, all: 1000 }
+    let after = read_ticks("cpu  150 0 75 900 75 0 0 0 9 0\n")
+    assert busy_between(before, after) == .Some(37.5)
+    assert busy_between(Ticks {}, after) is .None
+    assert busy_between(after, after) is .None
+}
+
+test "the hottest sensor counts" {
+    let sensors: Vec<Reading> = [Reading { name: "a", value: 2932.0 }, Reading { name: "b", value: 3401.5 }]
+    let heat = hottest(sensors.view_of()) ?? 0.0
+    assert std.f64.round(heat * 100.0) == 6700.0
+    let none: Vec<Reading> = []
+    assert hottest(none.view_of()) is .None
+}
+
+test "memory that can be freed is not in use" {
+    let memory = read_memory("MemTotal:       16777216 kB\nMemFree:         1000000 kB\nMemAvailable:    6291456 kB\nHugePages_Total:       0\n")
+    let m = memory ?? Memory { used: 0.0, total: 1.0 }
+    assert m.percent() == 62.5
+    assert m.used_text() == "10.0 GB"
+    assert read_memory("") is .None
+}
+
+test "an ear reaches out at the top and ends against the notch" {
+    assert ear_reach(0.0) == EAR
+    assert ear_reach(EAR) == 0.0
+    assert ear_reach(2.0) == 4.0
+}

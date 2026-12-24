@@ -48,7 +48,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     let size = window_size(s)
     let origin: Option<ui.app.Point> = if s.screen is .Some(at) {
-        .Some(ui.app.Point.new(at.x - size.w / 2.0, if is_frosted(s) { at.y - LIFT } else { at.y }))
+        .Some(ui.app.Point.new(at.x - size.w / 2.0, at.y))
     } else {
         .None
     }
@@ -112,7 +112,7 @@ priv fn follow_pointer(mut s: State) needs { Win32 } {
     let .Some(screen) = s.screen else { return }
     let point: [i32; 2] = [0; 2]
     if Win32.cursor_position(mut point) == 0 { return }
-    let beside = PILL.w / 2.0 + EAR + 4.0
+    let beside = PILL_WITH_PLAYER.w / 2.0 + EAR + 4.0
     s.crowded = is_crowded(class_at(screen, 0.0 - beside, 12.0), class_at(screen, beside, 12.0), s.crowded)
     let edge = ui.app.Size.new(PILL.w, 0.5 / screen.scale)
     // Any nonzero state is a button held now or pressed since the last look.
@@ -176,8 +176,8 @@ priv fn upload(mut w: ui.Window, old: ui.ImageId, pixels: Vec<u8>, side: u32) ->
 
 /// Shows the notch until it is closed. Tells whether the user quit it and has a shortcut to bring it
 /// back with.
-priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Usage; 7]>, now: Mutex<NowPlaying>, colors: Mutex<Palette>) -> bool
-    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.WaylandHost, Win32, Glass, Shell, Unix } {
+priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Usage; 7]>, load: Mutex<Load>, now: Mutex<NowPlaying>, colors: Mutex<Palette>) -> bool
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.WaylandHost, Win32, Glass, WinRt, Shell, Unix } {
     let layered = std.os.linux() && choose_layer()
     let runner = ui.app.Runner.open<Win, Msg>()
     defer runner.close()
@@ -189,8 +189,8 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
     runner.set_fonts(move fonts)
     let saved = load_settings(settings)
     let s = State { look: saved.look, shortcut: saved.shortcut, asked: saved.asked, agent: saved.agent }
-    // The look the window has been given, which starts out as the plain one.
-    let applied: Look = .Adaptive
+    let frost = Frost {}
+    defer frost.close()
     // A saved look shows at once rather than fading in.
     s.drawn = Drawn { blend: if s.look is .Glass { 1.0 } else { 0.0 } }
     let drawn = Mutex.new(s.drawn)
@@ -215,8 +215,9 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
     let asked = changed_at(toggle_file)
     loop {
         s.usage = usage.with { mut u => u }
+        s.load = load.with { mut l => l }
         let matched = colors.with { mut c => c }
-        s.colors = matched.glazed(glaze(s.drawn.blend))
+        s.colors = matched.glazed(s.drawn.blend)
         s.now_ms = std.sys.Clock.wall().ns / 1_000_000
         if std.os.linux() && changed_at(toggle_file) != asked {
             asked = changed_at(toggle_file)
@@ -252,8 +253,10 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
             drawn.with { mut d => d = size }
         }, update) { break }
         s.drawn = drawn.with { mut d => d }
-        let look = window_look(s)
-        if look != applied && apply_look(look) { applied = look }
+        if std.os.windows() && s.screen is .Some(screen) {
+            let shown = s.drawn.blend > 0.0 && s.drawn.size.h > 0.0
+            frost.follow(own_window(), Fit { shown, size: s.drawn.size, radius: corner(s), scale: screen.scale })
+        }
         let settled = Settings { look: s.look, shortcut: s.shortcut, asked: s.asked, agent: s.agent }
         if settled != saved {
             save_settings(settings, settled)
@@ -380,6 +383,7 @@ pub fn main() {
         let place = Place { desktop: std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "", config: config.clone() }
         if std.os.windows() { place.copy = std.path.join(config, "Microsoft\\Windows\\Themes\\TranscodedWallpaper") }
         let usage = Mutex.new(NOTHING_KNOWN)
+        let load = Mutex.new(Load {})
         let colors = Mutex.new(Palette.plain())
         let now = Mutex.new(NowPlaying {})
         let stop = std.sync.WaitFlag.new()
@@ -393,21 +397,24 @@ pub fn main() {
                     provide { std.Unsafe } { provide { WinRt } { keep_listening(now, stop) } }
                 }
             }
+            let measuring = fork { provide { Counters } { keep_measuring(load, stop) } }
             let matching = fork { provide { Desktop } { keep_matching(place, colors, stop) } }
-            // The blur is switched on through a method called by address.
+            // The blur is made with methods called by address.
             provide { std.Unsafe } {
-                provide { ui.WindowHost, ui.WaylandHost, Win32, Glass, Shell, Unix } {
-                    let returns = run_notch(assets, settings, toggle_file, usage, now, colors)
+                provide { ui.WindowHost, ui.WaylandHost, Win32, Glass, WinRt, Shell, Unix } {
+                    let returns = run_notch(assets, settings, toggle_file, usage, load, now, colors)
                     if std.os.windows() && returns { provide { Keys } { leave_waiting(program) } }
                 }
             }
             stop.notify_all()
             std.tasks.Task.join_ok(move fetching)
             std.tasks.Task.join_ok(move listening)
+            std.tasks.Task.join_ok(move measuring)
             std.tasks.Task.join_ok(move matching)
         }
         std.sync.WaitFlag.close(move stop)
         let _ = Mutex.into_inner(move usage)
+        let _ = Mutex.into_inner(move load)
         let _ = Mutex.into_inner(move now)
         let _ = Mutex.into_inner(move colors)
     }

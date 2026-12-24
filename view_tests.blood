@@ -48,9 +48,15 @@ test "the shape follows the pointer, Spotify and the greeting" {
     let player = Player { window: 1, playing: false }
     assert shape(State {}).h == 0.0
     assert shape(State { tucked: false }) == PILL
+    assert shape(State { tucked: false, player: .Some(player.clone()) }) == PILL_WITH_PLAYER
     assert shape(State { tucked: false, now_ms: 1_000, greeted_ms: 2_000 }) == GREETING
     assert shape(State { tucked: false, open: true }) == CARD
     assert shape(State { tucked: false, open: true, player: .Some(player) }) == CARD_WITH_PLAYER
+}
+
+test "opening never pulls the card out from under the pointer" {
+    assert CARD.w >= PILL.w
+    assert CARD_WITH_PLAYER.w >= PILL_WITH_PLAYER.w
 }
 
 test "the window outlasts a closing card, then shrinks to the pill" {
@@ -82,13 +88,4 @@ test "each press of the shortcut turns the last one around" {
     assert Wish.Shown.next(true, true) == Wish.Auto
     // Sent away on the desktop, then called from an app.
     assert Wish.Away.next(false, true) == Wish.Shown
-}
-
-test "the window stays glass until the colours are solid again" {
-    let fading = State { look: .Adaptive, drawn: Drawn { blend: 0.8 } }
-    assert window_look(fading) == Look.Glass
-    assert glaze(0.8) > 0.0
-    assert window_look(State { look: .Glass, drawn: Drawn { blend: 0.2 } }) == Look.Adaptive
-    assert glaze(0.5) == 0.0
-    assert glaze(1.0) == 1.0
 }
