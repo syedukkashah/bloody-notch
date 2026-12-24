@@ -10,6 +10,15 @@ A desktop notch written in [Blood](https://github.com/anomalyco/blood), for the 
 
 - The pill shows how much of your 5-hour Claude limit is used. Hover to see both limits and when they reset.
 - While Spotify is open, the card also shows the song and its cover, with previous, play/pause and next buttons.
+- It takes its colours from the desktop wallpaper and follows it when it changes.
+- It shows over the desktop and hides while an app reaches the top of the screen, so it never covers browser tabs. To open the card over an app, rest the pointer on the middle of the top edge.
+
+## Looks
+
+The button beside the card's `×` switches between two looks, and the choice is remembered in `%APPDATA%\blotch\settings.json`:
+
+- `{"look": "adaptive"}`, the default: solid, in the wallpaper's colours.
+- `{"look": "glass"}`: blurs whatever is behind the notch. The blur needs "Transparency effects" switched on in Windows' settings.
 
 ## Build and run
 
