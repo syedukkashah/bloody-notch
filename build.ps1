@@ -34,3 +34,33 @@ try {
     $file.WriteByte(2)
     $file.WriteByte(0)
 } finally { $file.Close() }
+
+# Blood has no way to give a program an icon, which Task Manager, the taskbar and Explorer show.
+Add-Type -Namespace Blotch -Name Resources -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern IntPtr BeginUpdateResourceW(string file, bool deleteOthers);
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool UpdateResourceW(IntPtr update, IntPtr type, IntPtr name, ushort language, byte[] data, int size);
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool EndUpdateResourceW(IntPtr update, bool discard);
+'@
+$iconType = 3
+$iconGroupType = 14
+$icon = [IO.File]::ReadAllBytes("$PSScriptRoot\assets\blotch.ico")
+$count = [BitConverter]::ToUInt16($icon, 4)
+# The program lists its pictures as the file does, but by number instead of by place in the file.
+$group = New-Object byte[] (6 + 14 * $count)
+[Array]::Copy($icon, $group, 6)
+$update = [Blotch.Resources]::BeginUpdateResourceW($exe, $false)
+if ($update -eq [IntPtr]::Zero) { throw "Cannot open $exe to add its icon" }
+$added = $true
+for ($i = 0; $i -lt $count; $i++) {
+    $entry = 6 + 16 * $i
+    $picture = New-Object byte[] ([BitConverter]::ToInt32($icon, $entry + 8))
+    [Array]::Copy($icon, [BitConverter]::ToInt32($icon, $entry + 12), $picture, 0, $picture.Length)
+    $added = [Blotch.Resources]::UpdateResourceW($update, $iconType, $i + 1, 0, $picture, $picture.Length) -and $added
+    [Array]::Copy($icon, $entry, $group, 6 + 14 * $i, 12)
+    [BitConverter]::GetBytes([uint16]($i + 1)).CopyTo($group, 6 + 14 * $i + 12)
+}
+$added = [Blotch.Resources]::UpdateResourceW($update, $iconGroupType, 1, 0, $group, $group.Length) -and $added
+if (-not [Blotch.Resources]::EndUpdateResourceW($update, -not $added) -or -not $added) { throw "Cannot add the icon to $exe" }

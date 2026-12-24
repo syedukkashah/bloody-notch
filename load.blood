@@ -1,0 +1,330 @@
+/// How busy and how warm the processor and the graphics cards are, and how full the memory is.
+namespace blotch
+
+/// Shares run from 0 to 100, and heat is in degrees Celsius. What cannot be measured here is `.None`.
+@derive(Copy, Eq, Show)
+struct Load {
+    cpu: Option<f64> = .None
+    cpu_heat: Option<f64> = .None
+    /// The busiest graphics card.
+    gpu: Option<f64> = .None
+    gpu_heat: Option<f64> = .None
+    ram: Option<Memory> = .None
+}
+
+/// Memory in bytes.
+@derive(Copy, Eq, Show)
+struct Memory {
+    used: f64
+    total: f64
+}
+
+fn Memory.percent(m: Memory) -> f64 { 100.0 * m.used / m.total }
+
+fn Memory.used_text(m: Memory) -> str {
+    let tenths = std.f64.round(m.used / 107_374_182.4).to_i64()
+    "${tenths / 10}.${tenths % 10} GB"
+}
+
+const MEASURE_EVERY_NS: u64 = 2_000_000_000
+
+/// Windows' performance counters, which Task Manager shows as well.
+shareable extern service Counters {
+    fn open(source: u64, user: u64, mut query: u64) -> u32 = "PdhOpenQueryW";
+    fn add(query: u64, @ptr path: [u16], user: u64, mut counter: u64) -> u32 = "PdhAddEnglishCounterW";
+    fn collect(query: u64) -> u32 = "PdhCollectQueryData";
+    fn values(counter: u64, format: u32, mut bytes: u32, mut count: u32, into: u64) -> u32 = "PdhGetFormattedCounterArrayW";
+    fn close(query: u64) -> u32 = "PdhCloseQuery";
+    fn allocate(flags: u32, bytes: u64) -> u64 = "LocalAlloc";
+    fn free(memory: u64) -> u64 = "LocalFree";
+    fn memory(@ptr mut status: [u64]) -> i32 = "GlobalMemoryStatusEx";
+    /// Opens every graphics card. Task Manager reads their heat this way too.
+    fn open_cards(@ptr mut list: [u64]) -> i32 = "D3DKMTEnumAdapters2";
+    fn ask_card(@ptr question: [u64]) -> i32 = "D3DKMTQueryAdapterInfo";
+    fn close_card(@ptr card: [u32]) -> i32 = "D3DKMTCloseAdapter";
+    fn copy(@ptr mut into: [u8], from: u64, bytes: u64) -> u64 = "memcpy";
+}
+
+const CPU_COUNTER: str = "\\Processor Information(_Total)\\% Processor Utility"
+/// One entry for every program and part of a card it uses.
+const GPU_COUNTER: str = "\\GPU Engine(*)\\Utilization Percentage"
+/// Tenths of a degree above absolute zero, for each part of the computer the maker put a sensor in.
+/// Windows shows a program without administrator rights no other heat of the processor.
+const HEAT_COUNTER: str = "\\Thermal Zone Information(*)\\High Precision Temperature"
+/// Asks a card for its speed, fan, power and heat.
+const CARD_STATE: u64 = 62
+const CARD_STATE_BYTES: u64 = 64
+/// Where that answer has the heat, in tenths of a degree.
+const CARD_HEAT_AT: u64 = 56
+/// The most cards Windows lists, and the size of each entry.
+const MAX_CARDS: u64 = 16
+const CARD_BYTES: u64 = 20
+/// Whole numbers (0x400), a thousand times the value (0x2000).
+const IN_THOUSANDTHS: u32 = 0x2400
+const PDH_MORE_DATA: u32 = 0x800007D2
+/// An entry holds the address of its name, a status and the value, 8 bytes each.
+const ENTRY_BYTES: u64 = 24
+const MAX_COUNTER_BYTES: u32 = 4_000_000
+
+/// One reading of a counter.
+struct Reading {
+    name: str
+    value: f64
+}
+
+priv fn long_at(bytes: [u8], at: u64) -> u64 {
+    let word: u64 = 0
+    for i in 0..8 { word = word | (bytes[at + i].to_u64() << (i * 8)) }
+    word
+}
+
+/// The text at `from`, which ends in a zero.
+priv fn text_from(bytes: [u8], from: u64) -> str {
+    let units: Vec<u16> = []
+    let at = from
+    while at + 1 < bytes.len() {
+        let unit = bytes[at].to_u16() | (bytes[at + 1].to_u16() << 8)
+        if unit == 0 { break }
+        units.push(unit)
+        at += 2
+    }
+    std.utf16.utf16_to_utf8_lossy(units.view_of())
+}
+
+/// Every valid entry of `counter`. It has none until its query has collected twice.
+priv fn read_counter(counter: u64) -> Vec<Reading> needs { Counters } {
+    let readings: Vec<Reading> = []
+    let size: u32 = 0
+    let count: u32 = 0
+    if counter == 0 || Counters.values(counter, IN_THOUSANDTHS, mut size, mut count, 0) != PDH_MORE_DATA { return readings }
+    if size > MAX_COUNTER_BYTES { return readings }
+    let block = Counters.allocate(0x40, size.to_u64())
+    if block == 0 { return readings }
+    defer { let _ = Counters.free(block) }
+    if Counters.values(counter, IN_THOUSANDTHS, mut size, mut count, block) != 0 { return readings }
+    let bytes: Vec<u8> = Vec.filled(size.to_u64(), 0)
+    let _ = Counters.copy(mut bytes, block, size.to_u64())
+    let all = bytes.view_of()
+    for i in 0..count.to_u64() {
+        let entry = i * ENTRY_BYTES
+        if entry + ENTRY_BYTES > all.len() { break }
+        let name = long_at(all, entry)
+        // 0 and 1 mean a good value. The names lie in the same block.
+        if (long_at(all, entry + 8) & 0xFFFF_FFFF) > 1 || name < block { continue }
+        readings.push(Reading { name: text_from(all, name - block), value: long_at(all, entry + 16).to_i64().to_f64() / 1000.0 })
+    }
+    readings
+}
+
+/// The busiest graphics card. `card` is the number Windows gave it.
+@derive(Copy, Eq, Show)
+struct Busiest {
+    card: u64
+    percent: f64
+}
+
+/// Reads hexadecimal such as `0x0000D1B2`, up to the first character that does not belong.
+priv fn hex_number(text: str) -> u64 {
+    let digits = std.bytes.of_str(text)
+    let number: u64 = 0
+    for i in 2..std.num.max<u64>(digits.len(), 2) {
+        let c = digits[i]
+        let digit = if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { break }
+        number = (number << 4) | digit.to_u64()
+    }
+    number
+}
+
+/// The card with the busiest part, all programs together. Task Manager shows the same number for a card.
+fn busiest(readings: [Reading]) -> Option<Busiest> {
+    let parts: Vec<str> = []
+    let sums: Vec<f64> = []
+    for i in 0..readings.len() {
+        // Names look like `pid_4_luid_0x00000000_0x0000D1B2_phys_0_eng_3_engtype_3D`.
+        let pieces = readings[i].name.split("_luid_")
+        let part = pieces[pieces.len() - 1].clone()
+        let at: u64 = 0
+        while at < parts.len() && parts[at] != part { at += 1 }
+        if at == parts.len() {
+            parts.push(part)
+            sums.push(0.0)
+        }
+        sums[at] = sums[at] + readings[i].value
+    }
+    if sums.len() == 0 { return .None }
+    let most: u64 = 0
+    for i in 0..sums.len() { if sums[i] > sums[most] { most = i } }
+    let halves = parts[most].split("_")
+    let card = if halves.len() < 2 { 0 } else { (hex_number(halves[0]) << 32) | hex_number(halves[1]) }
+    .Some(Busiest { card, percent: std.num.min<f64>(sums[most], 100.0) })
+}
+
+/// The hottest of the sensors, since others may sit in cooler places or always say the same.
+fn hottest(readings: [Reading]) -> Option<f64> {
+    let most: Option<f64> = .None
+    for i in 0..readings.len() {
+        let heat = readings[i].value / 10.0 - 273.15
+        if heat > (most ?? 0.0) { most = .Some(heat) }
+    }
+    most
+}
+
+/// How warm the open card `handle` is. A card that sleeps or has no sensor says 0.
+priv fn heat_of(handle: u32) -> Option<f64> needs { Counters } {
+    let block = Counters.allocate(0x40, CARD_STATE_BYTES)
+    if block == 0 { return .None }
+    defer { let _ = Counters.free(block) }
+    let question: [u64; 3] = [handle.to_u64() | (CARD_STATE << 32), block, CARD_STATE_BYTES]
+    if Counters.ask_card(question) < 0 { return .None }
+    let state: [u8; 64] = [0; 64]
+    let _ = Counters.copy(mut state, block, CARD_STATE_BYTES)
+    let tenths = long_at(state, CARD_HEAT_AT) & 0xFFFF_FFFF
+    if tenths == 0 { .None } else { .Some(tenths.to_f64() / 10.0) }
+}
+
+/// How warm the graphics card with number `card` is.
+priv fn card_heat(card: u64) -> Option<f64> needs { Counters } {
+    let block = Counters.allocate(0x40, MAX_CARDS * CARD_BYTES)
+    if block == 0 { return .None }
+    defer { let _ = Counters.free(block) }
+    let list: [u64; 2] = [MAX_CARDS, block]
+    if Counters.open_cards(mut list) < 0 { return .None }
+    let bytes: Vec<u8> = Vec.filled(MAX_CARDS * CARD_BYTES, 0)
+    let _ = Counters.copy(mut bytes, block, MAX_CARDS * CARD_BYTES)
+    let heat: Option<f64> = .None
+    for i in 0..std.num.min<u64>(list[0] & 0xFFFF_FFFF, MAX_CARDS) {
+        // An entry starts with a handle and the card's number.
+        let handle = (long_at(bytes.view_of(), i * CARD_BYTES) & 0xFFFF_FFFF).to_u32()
+        if long_at(bytes.view_of(), i * CARD_BYTES + 4) == card { heat = heat_of(handle) }
+        let closing: [u32; 1] = [handle]
+        let _ = Counters.close_card(closing)
+    }
+    heat
+}
+
+priv fn windows_memory() -> Option<Memory> needs { Counters } {
+    // Its own size, then the total and what is free, and more that is not needed.
+    let status: [u64; 8] = [64, 0, 0, 0, 0, 0, 0, 0]
+    if Counters.memory(mut status) == 0 || status[1] == 0 { return .None }
+    .Some(Memory { used: (status[1] - status[2]).to_f64(), total: status[1].to_f64() })
+}
+
+/// Processor time since the start, in ticks.
+@derive(Copy, Eq, Show)
+struct Ticks {
+    idle: i64 = 0
+    all: i64 = 0
+}
+
+/// Reads the first line of Linux's `/proc/stat`.
+fn read_ticks(stat: str) -> Ticks {
+    let ticks = Ticks {}
+    let place: i64 = 0
+    for word in stat.split("\n")[0].split(" ") {
+        let count = try { std.num.parse_i64(word)? } catch { _ => continue }
+        // Idle and waiting for a disk. The last two, time for guests, are part of the first two.
+        if place == 3 || place == 4 { ticks.idle = ticks.idle + count }
+        if place < 8 { ticks.all = ticks.all + count }
+        place += 1
+    }
+    ticks
+}
+
+/// How busy the processor was between two looks.
+fn busy_between(before: Ticks, after: Ticks) -> Option<f64> {
+    let all = after.all - before.all
+    if before.all == 0 || all <= 0 { return .None }
+    .Some(100.0 * (all - (after.idle - before.idle)).to_f64() / all.to_f64())
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+}
+
+/// Reads Linux's `/proc/meminfo`. Memory that only holds copies of files counts as free.
+fn read_memory(info: str) -> Option<Memory> {
+    let total: f64 = 0.0
+    let free: f64 = 0.0
+    for line in info.split("\n") {
+        let words = std.text.trim(line).split(" ")
+        if words.len() < 3 { continue }
+        let bytes = try { std.num.parse_i64(words[words.len() - 2])?.to_f64() * 1024.0 } catch { _ => continue }
+        if words[0] == "MemTotal:" { total = bytes }
+        if words[0] == "MemAvailable:" { free = bytes }
+    }
+    if total <= 0.0 { .None } else { .Some(Memory { used: total - free, total }) }
+}
+
+/// The number in a file of Linux's drivers.
+priv fn read_number(path: str) -> Option<f64> needs { std.sys.Fs } {
+    try { .Some(std.num.parse_i64(std.text.trim(read_text(path)))?.to_f64()) } catch { _ => .None }
+}
+
+/// How warm the first of the sensors in `folder` is whose driver is one of `drivers`, or any without them.
+priv fn linux_heat(folder: str, drivers: [str]) -> Option<f64> needs { std.sys.Fs } {
+    let sensors = try { std.sys.Fs.list(folder)? } catch { _ => return .None }
+    for i in 0..sensors.len() {
+        let sensor = std.path.join(folder, sensors[i].name)
+        let driver = read_text(std.path.join(sensor, "name"))
+        let wanted = drivers.len() == 0
+        for k in 0..drivers.len() { if std.text.trim(driver) == drivers[k] { wanted = true } }
+        if wanted && read_number(std.path.join(sensor, "temp1_input")) is .Some(heat) { return .Some(heat / 1000.0) }
+    }
+    .None
+}
+
+/// Fills in the busiest graphics card on Linux. AMD's driver tells how busy it is, others mostly do not.
+priv fn add_linux_card(mut l: Load) needs { std.sys.Fs } {
+    for i in 0..8 {
+        let device = "/sys/class/drm/card${i}/device"
+        let busy = read_number("${device}/gpu_busy_percent")
+        let heat = linux_heat("${device}/hwmon", [])
+        if (busy ?? -1.0) > (l.gpu ?? -1.0) {
+            l.gpu = busy
+            l.gpu_heat = heat
+        } else if l.gpu.is_none() && l.gpu_heat.is_none() {
+            l.gpu_heat = heat
+        }
+    }
+}
+
+/// Keeps `load` up to date until `stop` is set.
+fn keep_measuring(load: Mutex<Load>, stop: std.sync.WaitFlag) needs { Counters, std.sys.Fs } {
+    if std.os.linux() {
+        let before = Ticks {}
+        loop {
+            let now = read_ticks(read_text("/proc/stat"))
+            let found = Load {
+                cpu: busy_between(before, now)
+                cpu_heat: linux_heat("/sys/class/hwmon", ["k10temp", "coretemp", "zenpower", "cpu_thermal"])
+                ram: read_memory(read_text("/proc/meminfo"))
+            }
+            add_linux_card(mut found)
+            before = now
+            load.with { mut l => l = found }
+            if stop.wait_timeout(MEASURE_EVERY_NS) { return }
+        }
+    }
+    let query: u64 = 0
+    if Counters.open(0, 0, mut query) != 0 { return }
+    defer { let _ = Counters.close(query) }
+    // A counter this computer lacks stays 0.
+    let cpu: u64 = 0
+    let _ = Counters.add(query, std.utf16.utf8_to_utf16("${CPU_COUNTER}\0").view_of(), 0, mut cpu)
+    let gpu: u64 = 0
+    let _ = Counters.add(query, std.utf16.utf8_to_utf16("${GPU_COUNTER}\0").view_of(), 0, mut gpu)
+    let heat: u64 = 0
+    let _ = Counters.add(query, std.utf16.utf8_to_utf16("${HEAT_COUNTER}\0").view_of(), 0, mut heat)
+    loop {
+        let _ = Counters.collect(query)
+        let total = read_counter(cpu)
+        let found = Load { cpu_heat: hottest(read_counter(heat).view_of()), ram: windows_memory() }
+        if busiest(read_counter(gpu).view_of()) is .Some(top) {
+            found.gpu = .Some(top.percent)
+            found.gpu_heat = card_heat(top.card)
+        }
+        if total.len() > 0 { found.cpu = .Some(std.num.min<f64>(total[0].value, 100.0)) }
+        load.with { mut l => l = found }
+        if stop.wait_timeout(MEASURE_EVERY_NS) { return }
+    }
+}

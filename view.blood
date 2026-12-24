@@ -3,7 +3,9 @@ namespace blotch
 
 // Sizes in points. The ears are the outward curves where the notch meets the screen edge.
 const EAR: f32 = 10.0
-const PILL: ui.app.Size = ui.app.Size { w: 200.0, h: 32.0 }
+const PILL: ui.app.Size = ui.app.Size { w: 328.0, h: 32.0 }
+/// The pill with a cover and music bars in it.
+const PILL_WITH_PLAYER: ui.app.Size = ui.app.Size { w: 390.0, h: 32.0 }
 /// The pill while it says hello.
 const GREETING: ui.app.Size = ui.app.Size { w: 312.0, h: 36.0 }
 /// The card that asks for a shortcut.
@@ -12,15 +14,19 @@ const MARGIN: f32 = 22.0
 const GAP: f32 = 24.0
 const COVER_SIDE: f32 = 92.0
 const PLAYER_WIDTH: f32 = 268.0
-const LIMITS_WIDTH: f32 = 210.0
-const CARD: ui.app.Size = ui.app.Size { w: LIMITS_WIDTH + 2.0 * MARGIN, h: 134.0 }
-const CARD_WITH_PLAYER: ui.app.Size = ui.app.Size { w: PLAYER_WIDTH + GAP + LIMITS_WIDTH + 2.0 * MARGIN, h: 134.0 }
+/// Wide enough that the card is never narrower than the pill. The pointer would fall off it.
+const LIMITS_WIDTH: f32 = 284.0
+const CARD: ui.app.Size = ui.app.Size { w: LIMITS_WIDTH + 2.0 * MARGIN, h: 183.0 }
+const CARD_WITH_PLAYER: ui.app.Size = ui.app.Size { w: PLAYER_WIDTH + GAP + LIMITS_WIDTH + 2.0 * MARGIN, h: CARD.h }
 
 /// How much taller the card is with a row of agents to pick from.
 const TAB_ROW: f32 = 35.0
 const TAB: f32 = 25.0
 /// Height of two limits.
 const BARS: f32 = 57.0
+/// Height of the row with the processor, the graphics card and the memory.
+const LOAD_ROW: f32 = 40.0
+const LOAD_GAP: f32 = 18.0
 
 /// How long the window waits before it shrinks or hides, so the animation is not cut off.
 const CLOSING_MS: i64 = 450
@@ -28,10 +34,6 @@ const CLOSING_MS: i64 = 450
 const ICON_FACE: u8 = ui.FACE_USER
 const TEXT_FACE: u8 = ui.FACE_USER + 1
 const BOLD_FACE: u8 = ui.FACE_USER + 2
-/// How far a glass window reaches above the screen, which hides its rounded upper corners.
-const LIFT: f32 = 12.0
-/// Windows rounds the corners of glass by this much.
-const GLASS_CORNER: f32 = 8.0
 /// How one look fades into the other.
 const LOOK_FADE: ui.motion.Token = ui.motion.Token {
     enter: ui.motion.Spring { duration: 0.6, bounce: 0.0 }
@@ -53,6 +55,7 @@ struct State {
     usage: [Usage; 7] = NOTHING_KNOWN
     /// The agent the user picked.
     agent: Agent = .Claude
+    load: Load = Load {}
     look: Look = .Adaptive
     colors: Palette = Palette.plain()
     /// Wall clock in Unix milliseconds.
@@ -161,7 +164,7 @@ fn shape(s: State) -> ui.app.Size {
     if s.tucked {
         ui.app.Size.new(PILL.w, 0.0)
     } else if !s.open {
-        if is_greeting(s) { GREETING } else { PILL }
+        if is_greeting(s) { GREETING } else if s.player is .Some(_) { PILL_WITH_PLAYER } else { PILL }
     } else if !(s.picking is .No) {
         PICKER
     } else {
@@ -170,21 +173,8 @@ fn shape(s: State) -> ui.app.Size {
     }
 }
 
-// A change of look runs from 0, wallpaper colours, to 1, glass. The ears fade in the first half and
-// the colours turn see-through in the second. The blur can only be on or off, so it switches in
-// between, while the notch is still opaque and has no ears.
-
-/// How see-through the colours are, from 0 to 1.
-fn glaze(blend: f32) -> f32 { std.num.max<f32>(2.0 * blend - 1.0, 0.0) }
-
-/// How solid the ears are, from 0 to 1.
-priv fn ear_alpha(blend: f32) -> f32 { std.num.max<f32>(1.0 - 2.0 * blend, 0.0) }
-
-/// The look the window itself has, which trails the picked one while they fade.
-fn window_look(s: State) -> Look { if s.drawn.blend > 0.5 { .Glass } else { .Adaptive } }
-
-/// Whether Windows blurs what is behind the notch, which decides its size and corners.
-fn is_frosted(s: State) -> bool { std.os.windows() && window_look(s) is .Glass }
+/// Radius of the lower corners.
+fn corner(s: State) -> f32 { if s.open { 26.0 } else { 14.0 } }
 
 /// Whether the card is showing or still shrinking.
 priv fn is_unfolded(s: State) -> bool { s.open || s.now_ms < s.closed_ms + CLOSING_MS }
@@ -199,12 +189,10 @@ fn is_visible(s: State) -> bool { !s.tucked || s.now_ms < s.tucked_ms + CLOSING_
 
 /// Size of the window. It holds the largest card until a closing one has finished shrinking.
 fn window_size(s: State) -> ui.app.Size {
-    // The blur fills the window, so a glass window follows the shape exactly.
-    if is_frosted(s) { return ui.app.Size.new(s.drawn.size.w, s.drawn.size.h + LIFT) }
     // On Linux it never changes. There the pointer is only known relative to the window, and a window
     // that grows under a resting pointer would lose it. It lies below the apps, so it blocks none.
     let largest = ui.app.Size.new(CARD_WITH_PLAYER.w, CARD_WITH_PLAYER.h + TAB_ROW)
-    let body = if std.os.linux() || is_unfolded(s) { largest } else if s.now_ms < s.greeted_ms + CLOSING_MS { GREETING } else { PILL }
+    let body = if std.os.linux() || is_unfolded(s) { largest } else if s.now_ms < s.greeted_ms + CLOSING_MS { ui.app.Size.new(PILL_WITH_PLAYER.w, GREETING.h) } else { PILL_WITH_PLAYER }
     ui.app.Size.new(body.w + 2.0 * EAR, body.h)
 }
 
@@ -221,7 +209,7 @@ fn search_text(usage: [Usage]) -> str {
     "No signed-in agents found"
 }
 
-fn percent_text(limit: Limit) -> str { "${std.f64.round(limit.percent).to_i64()}%" }
+fn percent_text(percent: f64) -> str { "${std.f64.round(percent).to_i64()}%" }
 
 /// Cuts `text` to at most `limit` characters, ending in an ellipsis when it was longer.
 fn shorten(text: str, limit: u64) -> str {
@@ -295,6 +283,18 @@ priv fn draw_ring(colors: Palette, mut v: ui.View<Msg>, limit: Option<Limit>, si
     }
 }
 
+/// A part of the computer and how busy it is, or nothing when that is not known. The number has room
+/// for 100%, so the pill holds still while it changes.
+priv fn draw_share(s: State, mut v: ui.View<Msg>, name: str, percent: Option<f64>) {
+    let .Some(p) = percent else { return }
+    let label = text_style(mut v, s.colors.haze, 9.5)
+    let number = bold_style(mut v, s.colors.mist, 11.0)
+    v.row(name, ui.Box { w: .Fixed { pt: 61.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        v.text("name", name, label)
+        v.row("number", ui.Box { w: .Fixed { pt: 33.0 } }) { mut v => v.text("busy", percent_text(p), number) }
+    }
+}
+
 priv fn draw_pill(s: State, mut v: ui.View<Msg>) {
     let inset = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0) })
     // Its own height, so a shape sliding away takes it along instead of squeezing it.
@@ -305,15 +305,23 @@ priv fn draw_pill(s: State, mut v: ui.View<Msg>) {
             draw_picture(mut v, "cover", s.small_cover, 20.0)
             draw_music(s.colors, mut v, p.playing, s.now_ms)
             v.space()
+            draw_share(s, mut v, "CPU", s.load.cpu)
+            draw_share(s, mut v, "GPU", s.load.gpu)
+            draw_share(s, mut v, "RAM", ram_share(s))
+            v.space()
             draw_picture(mut v, "agent", s.icons[agent.index()], 16.0)
         } else {
             draw_picture(mut v, "agent", s.icons[agent.index()], 18.0)
+            v.space()
+            draw_share(s, mut v, "CPU", s.load.cpu)
+            draw_share(s, mut v, "GPU", s.load.gpu)
+            draw_share(s, mut v, "RAM", ram_share(s))
             v.space()
         }
         let usage = s.usage[agent.index()]
         if usage.limits is .Some(limits) && (if limits.short is .Some(_) { limits.short } else { limits.long }) is .Some(limit) {
             let ink = bold_style(mut v, level_ink(s.colors, limit.level()), 11.0)
-            v.text("used", percent_text(limit), ink)
+            v.text("used", percent_text(limit.percent), ink)
             draw_ring(s.colors, mut v, .Some(limit), 16.0)
         } else {
             v.text("used", if usage.is_known() { "!" } else { "…" }, small)
@@ -397,12 +405,19 @@ priv fn draw_player(s: State, p: Player, mut v: ui.View<Msg>) {
     }
 }
 
+/// A bar `width` points long, filled to `percent`.
+priv fn draw_bar(s: State, mut v: ui.View<Msg>, width: f32, percent: f64, ink: ui.Color) {
+    let track = v.style(ui.Style { bg: .Some(s.colors.bark), radius: 2.5, clip_children: true })
+    let fill = v.style(ui.Style { bg: .Some(ink), radius: 2.5 })
+    v.row("bar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 5.0 }, style: track }) { mut v =>
+        v.rect("fill", ui.Box { w: .Fixed { pt: width * percent.to_f32() / 100.0 }, h: .Fixed { pt: 5.0 }, style: fill })
+    }
+}
+
 priv fn draw_limit(s: State, mut v: ui.View<Msg>, key: str, limit: Option<Limit>, stale: bool) {
     let .Some(l) = limit else { return }
     let label = text_style(mut v, s.colors.haze, 11.0)
     let number = bold_style(mut v, level_ink(s.colors, l.level()), 11.0)
-    let track = v.style(ui.Style { bg: .Some(s.colors.bark), radius: 2.5, clip_children: true })
-    let fill = v.style(ui.Style { bg: .Some(level_ink(s.colors, l.level())), radius: 2.5 })
     // Dim numbers that a failed refresh left behind.
     let dim = v.style(ui.Style { opacity: if stale { 0.5 } else { 1.0 } })
     v.col(key, ui.Box { w: .Fill, gap: 5.0, style: dim }) { mut v =>
@@ -410,11 +425,9 @@ priv fn draw_limit(s: State, mut v: ui.View<Msg>, key: str, limit: Option<Limit>
             v.text("name", window_name(l.minutes), label)
             if l.resets_at is .Some(at) { v.text("reset", "resets in ${countdown(at, s.now_ms / 1000)}", label) }
             v.space()
-            v.text("used", percent_text(l), number)
+            v.text("used", percent_text(l.percent), number)
         }
-        v.row("bar", ui.Box { w: .Fixed { pt: LIMITS_WIDTH }, h: .Fixed { pt: 5.0 }, style: track }) { mut v =>
-            v.rect("fill", ui.Box { w: .Fixed { pt: LIMITS_WIDTH * l.percent.to_f32() / 100.0 }, h: .Fixed { pt: 5.0 }, style: fill })
-        }
+        draw_bar(s, mut v, LIMITS_WIDTH, l.percent, level_ink(s.colors, l.level()))
     }
 }
 
@@ -473,6 +486,31 @@ priv fn draw_limits(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
+        v.row("load", ui.Box { w: .Fill, h: .Fixed { pt: LOAD_ROW }, gap: LOAD_GAP }) { mut v =>
+            draw_meter(s, mut v, "CPU", s.load.cpu, heat_text(s.load.cpu_heat))
+            draw_meter(s, mut v, "GPU", s.load.gpu, heat_text(s.load.gpu_heat))
+            draw_meter(s, mut v, "RAM", ram_share(s), if s.load.ram is .Some(m) { m.used_text() } else { "–" })
+        }
+    }
+}
+
+priv fn heat_text(heat: Option<f64>) -> str { if heat is .Some(h) { "${std.f64.round(h).to_i64()} °C" } else { "–" } }
+
+priv fn ram_share(s: State) -> Option<f64> { if s.load.ram is .Some(m) { .Some(m.percent()) } else { .None } }
+
+/// A third of a row: a part of the computer, how busy it is, and `detail` below.
+priv fn draw_meter(s: State, mut v: ui.View<Msg>, name: str, percent: Option<f64>, detail: str) {
+    let label = text_style(mut v, s.colors.haze, 11.0)
+    let number = bold_style(mut v, s.colors.mist, 11.0)
+    let width = (LIMITS_WIDTH - 2.0 * LOAD_GAP) / 3.0
+    v.col(name, ui.Box { w: .Fixed { pt: width }, gap: 4.0 }) { mut v =>
+        v.row("words", ui.Box { w: .Fill, align: .Center }) { mut v =>
+            v.text("name", name, label)
+            v.space()
+            v.text("busy", if percent is .Some(p) { percent_text(p) } else { "–" }, number)
+        }
+        draw_bar(s, mut v, width, percent ?? 0.0, s.colors.accent)
+        v.text("detail", detail, label)
     }
 }
 
@@ -520,6 +558,28 @@ priv fn draw_card(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+/// A faint rim along the inside of the whole outline, as light catches the edge of glass.
+priv fn draw_rim(ink: ui.Color, mut v: ui.View<Msg>, size: ui.app.Size, radius: f32) {
+    let all = ui.Size { w: size.w + 2.0 * EAR, h: size.h }
+    v.canvas("rim", all) { mut c, _ =>
+        c.set_clip(ui.Rect.new(0.0, 0.0, all.w, all.h))
+        let line = ui.canvas.StrokeStyle.plain(ink)
+        let quarter = TAU / 4.0
+        let left = EAR + 0.5
+        let right = all.w - left
+        let low = size.h - radius
+        c.arc(ui.canvas.Pt.new(0.0, EAR), left, 0.0 - quarter, 0.0, line)
+        c.arc(ui.canvas.Pt.new(all.w, EAR), left, 2.0 * quarter, 3.0 * quarter, line)
+        if low > EAR {
+            c.line(ui.canvas.Pt.new(left, EAR), ui.canvas.Pt.new(left, low), line)
+            c.line(ui.canvas.Pt.new(right, EAR), ui.canvas.Pt.new(right, low), line)
+        }
+        c.arc(ui.canvas.Pt.new(EAR + radius, low), radius - 0.5, quarter, 2.0 * quarter, line)
+        c.arc(ui.canvas.Pt.new(all.w - EAR - radius, low), radius - 0.5, 0.0, quarter, line)
+        c.line(ui.canvas.Pt.new(EAR + radius, size.h - 0.5), ui.canvas.Pt.new(all.w - EAR - radius, size.h - 0.5), line)
+    }
+}
+
 fn draw(s: State, mut v: ui.View<Msg>) -> Drawn {
     v.key(.Hotkey { id: TOGGLE_KEY }, ui.Mods {}, .Toggle)
     v.key(.Hotkey { id: MENU_KEY }, ui.Mods {}, .OpenMenu)
@@ -527,31 +587,30 @@ fn draw(s: State, mut v: ui.View<Msg>) -> Drawn {
     let w = v.spring("w", target.w, ui.motion.SETTLE)
     let h = v.spring("h", target.h, ui.motion.SETTLE)
     let blend = v.spring("look", if s.look is .Glass { 1.0 } else { 0.0 }, LOOK_FADE)
-    let ears = ear_alpha(blend)
-    let frosted = is_frosted(s)
-    let plain_radius: f32 = if s.open { 26.0 } else { 14.0 }
-    let radius: f32 = if frosted { GLASS_CORNER } else { GLASS_CORNER + (plain_radius - GLASS_CORNER) * ears }
-    let body_w: ui.Sizing = if frosted { .Fill } else { .Fixed { pt: w } }
-    let body_h: ui.Sizing = if frosted { .Fill } else { .Fixed { pt: h } }
-    let edge = v.style(ui.Style { pad: ui.Insets { top: if frosted { LIFT } else { 0.0 }, left: 0.0, right: 0.0, bottom: 0.0 } })
+    let radius = corner(s)
     let body = v.style(ui.Style {
         bg: .Some(s.colors.night), clip_children: true
         radii: .Some(ui.CornerRadii { bl: radius, br: radius })
-        // A faint rim, as light catches the edge of glass.
-        border_w: if blend > 0.0 { 1.0 } else { 0.0 }, border: .Some(s.colors.mist.with_alpha(0.25 * blend))
     })
     let hovered = false
-    v.row("edge", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Center, style: edge }) { mut v =>
-        if !frosted && ears > 0.0 { draw_ear(s.colors.night.with_alpha(s.colors.night.a * ears), mut v, "left ear", 0.0, h) }
-        v.col("body", ui.Box { w: body_w, h: body_h, justify: if s.open { .Center } else { .End }, style: body }) { mut v =>
-            if std.os.linux() {
-                // Only something that can be clicked notices the pointer.
-                v.on_click(.Tick)
-                hovered = v.hover_within(v.last_id())
+    v.stack("layers", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Center }) { mut v =>
+        v.row("edge", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Center }) { mut v =>
+            draw_ear(s.colors.night, mut v, "left ear", 0.0, h)
+            v.col("body", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, justify: if s.open { .Center } else { .End }, style: body }) { mut v =>
+                if std.os.linux() {
+                    // Only something that can be clicked notices the pointer.
+                    v.on_click(.Tick)
+                    hovered = v.hover_within(v.last_id())
+                }
+                if s.open && !(s.picking is .No) { draw_picker(s, mut v) } else if s.open { draw_card(s, mut v) } else if is_greeting(s) { draw_greeting(s, mut v) } else { draw_pill(s, mut v) }
             }
-            if s.open && !(s.picking is .No) { draw_picker(s, mut v) } else if s.open { draw_card(s, mut v) } else if is_greeting(s) { draw_greeting(s, mut v) } else { draw_pill(s, mut v) }
+            draw_ear(s.colors.night, mut v, "right ear", EAR, h)
         }
-        if !frosted && ears > 0.0 { draw_ear(s.colors.night.with_alpha(s.colors.night.a * ears), mut v, "right ear", EAR, h) }
+        if blend > 0.0 && h > 0.0 {
+            v.row("light", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Center }) { mut v =>
+                draw_rim(s.colors.mist.with_alpha(0.25 * blend), mut v, ui.app.Size.new(w, h), radius)
+            }
+        }
     }
     Drawn { size: ui.app.Size.new(w, h), hovered, blend }
 }

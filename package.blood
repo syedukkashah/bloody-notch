@@ -10,18 +10,21 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            // Windows: win32.blood, song.blood, theme.blood, glass.blood, tray.blood and waiting.blood.
+            // Windows: win32.blood, song.blood, theme.blood, glass.blood, tray.blood, waiting.blood
+            // and load.blood.
             "FindWindowExW", "GetWindowTextW", "GetWindowThreadProcessId", "PostMessageW",
             "OpenProcess", "QueryFullProcessImageNameW", "CloseHandle", "GetCursorPos",
             "RoInitialize", "RoGetActivationFactory", "WindowsCreateString", "WindowsDeleteString",
             "WindowsGetStringRawBuffer", "CreateStreamOverRandomAccessStream", "memcpy", "@indirect",
             "SystemParametersInfoW", "GetSysColor", "GetAsyncKeyState", "WindowFromPoint",
             "GetAncestor", "GetClassNameW", "GetCurrentProcessId", "GetModuleHandleW", "GetProcAddress",
-            "GetLocalTime", "LocalAlloc", "LocalFree", "RtlMoveMemory", "DwmSetWindowAttribute",
+            "GetLocalTime", "LocalAlloc", "LocalFree", "RtlMoveMemory", "CreateDispatcherQueueController", "RoActivateInstance",
             "CreateWindowExW", "DestroyWindow", "SetWindowLongPtrW", "blotch_tray_message", "DefWindowProcW",
             "GetWindow", "Shell_NotifyIconW", "LoadImageW", "DestroyIcon", "GetSystemMetrics",
             "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu", "GetForegroundWindow",
             "SetForegroundWindow", "RegisterHotKey", "GetMessageW", "Sleep", "ShellExecuteW",
+            "PdhOpenQueryW", "PdhAddEnglishCounterW", "PdhCollectQueryData", "PdhGetFormattedCounterArrayW", "PdhCloseQuery",
+            "GlobalMemoryStatusEx", "D3DKMTEnumAdapters2", "D3DKMTQueryAdapterInfo", "D3DKMTCloseAdapter",
             // Cursor's login, on both systems: logins.blood.
             "sqlite3_*",
             // Linux: linux.blood.
@@ -32,6 +35,6 @@ Package {
             libs: ["wayland-client", "xkbcommon", "xcb", "xcb-randr", "wgpu_native", "harfbuzz", "fontconfig", "freetype", "dbus-1", "sqlite3", "m"]
             ld_flags: ["-L/usr/local/lib"]
         }
-        windows: Link { libs: ["runtimeobject", "shcore", "shell32", "winsqlite3"] }
+        windows: Link { libs: ["runtimeobject", "shcore", "shell32", "winsqlite3", "coremessaging", "pdh", "gdi32"] }
     }
 }
