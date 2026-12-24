@@ -20,11 +20,8 @@ const TEXT_FACE: u8 = ui.FACE_USER + 1
 const BOLD_FACE: u8 = ui.FACE_USER + 2
 const TAU: f32 = 6.2831855
 
-// Colours taken from the desktop wallpaper: night violet, mist and firelight. Leaf is Spotify green.
-priv fn night() -> ui.Color { ui.Color.from_rgb(0x080708, 1.0) }
-priv fn bark() -> ui.Color { ui.Color.from_rgb(0x2B2A32, 1.0) }
-priv fn haze() -> ui.Color { ui.Color.from_rgb(0x8E92A0, 1.0) }
-priv fn mist() -> ui.Color { ui.Color.from_rgb(0xDDDFE6, 1.0) }
+// Colours that mean something, so they stay the same on every wallpaper: a limit running low, a
+// limit nearly gone, and Spotify's green. The rest come from the palette.
 priv fn ember() -> ui.Color { ui.Color.from_rgb(0xE58A4E, 1.0) }
 priv fn leaf() -> ui.Color { ui.Color.from_rgb(0x1ED760, 1.0) }
 priv fn blaze() -> ui.Color { ui.Color.from_rgb(0xFF5A45, 1.0) }
@@ -38,6 +35,7 @@ struct Usage {
 
 struct State {
     usage: Usage = Usage {}
+    colors: Palette = Palette.plain()
     /// Wall clock in Unix milliseconds.
     now_ms: i64 = 0
     /// Spotify, while it is open.
@@ -103,9 +101,9 @@ fn shorten(text: str, limit: u64) -> str {
     if count <= limit { text.clone() } else { "${out}…" }
 }
 
-priv fn level_ink(level: Level) -> ui.Color {
+priv fn level_ink(colors: Palette, level: Level) -> ui.Color {
     match level {
-        .Normal => mist()
+        .Normal => colors.accent
         .Warning => ember()
         .Critical => blaze()
     }
@@ -126,17 +124,17 @@ priv fn draw_picture(mut v: ui.View<Msg>, key: str, picture: ui.ImageId, side: f
 }
 
 /// One outward curve: a square of night with a quarter circle left out of its outer lower corner.
-priv fn draw_ear(mut v: ui.View<Msg>, key: str, cut_x: f32) {
-    v.canvas_static(key, ui.Size { w: EAR, h: EAR }) { mut c =>
+priv fn draw_ear(colors: Palette, mut v: ui.View<Msg>, key: str, cut_x: f32) {
+    v.canvas(key, ui.Size { w: EAR, h: EAR }) { mut c, _ =>
         c.set_clip(ui.Rect.new(0.0, 0.0, EAR, EAR))
-        let ink = ui.canvas.StrokeStyle { width: EAR * 0.5, ..ui.canvas.StrokeStyle.plain(night()) }
+        let ink = ui.canvas.StrokeStyle { width: EAR * 0.5, ..ui.canvas.StrokeStyle.plain(colors.night) }
         c.arc(ui.canvas.Pt.new(cut_x, EAR), EAR * 1.25, 0.0, TAU, ink)
     }
 }
 
 /// Four bars that dance while music plays and lie flat while it is paused.
-priv fn draw_music(mut v: ui.View<Msg>, playing: bool, now_ms: i64) {
-    let ink = v.style(ui.Style { bg: .Some(if playing { ember() } else { haze() }), radius: 1.0 })
+priv fn draw_music(colors: Palette, mut v: ui.View<Msg>, playing: bool, now_ms: i64) {
+    let ink = v.style(ui.Style { bg: .Some(if playing { colors.accent } else { colors.haze }), radius: 1.0 })
     let beat = (now_ms % 60_000).to_f32() / 1000.0
     v.row("music", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 14.0 }, align: .Center, gap: 2.0 }) { mut v =>
         for i in 0..4 {
@@ -148,14 +146,14 @@ priv fn draw_music(mut v: ui.View<Msg>, playing: bool, now_ms: i64) {
 }
 
 /// A ring filled to `limit`.
-priv fn draw_ring(mut v: ui.View<Msg>, limit: Limit) {
+priv fn draw_ring(colors: Palette, mut v: ui.View<Msg>, limit: Limit) {
     let used = limit.percent.to_f32() / 100.0
     v.canvas("ring", ui.Size { w: 16.0, h: 16.0 }) { mut c, _ =>
         let middle = ui.canvas.Pt.new(8.0, 8.0)
-        c.arc(middle, 6.5, 0.0, TAU, ui.canvas.StrokeStyle { width: 2.5, ..ui.canvas.StrokeStyle.plain(bark()) })
+        c.arc(middle, 6.5, 0.0, TAU, ui.canvas.StrokeStyle { width: 2.5, ..ui.canvas.StrokeStyle.plain(colors.bark) })
         if used > 0.0 {
             let top = 0.0 - TAU / 4.0
-            c.arc(middle, 6.5, top, top + TAU * used, ui.canvas.StrokeStyle { width: 2.5, ..ui.canvas.StrokeStyle.plain(level_ink(limit.level())) })
+            c.arc(middle, 6.5, top, top + TAU * used, ui.canvas.StrokeStyle { width: 2.5, ..ui.canvas.StrokeStyle.plain(level_ink(colors, limit.level())) })
         }
     }
 }
@@ -163,10 +161,10 @@ priv fn draw_ring(mut v: ui.View<Msg>, limit: Limit) {
 priv fn draw_pill(s: State, mut v: ui.View<Msg>) {
     let inset = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0) })
     v.row("pill", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 7.0, style: inset }) { mut v =>
-        let small = text_style(mut v, haze(), 11.0)
+        let small = text_style(mut v, s.colors.haze, 11.0)
         if s.player is .Some(p) {
             draw_picture(mut v, "cover", s.small_cover, 20.0)
-            draw_music(mut v, p.playing, s.now_ms)
+            draw_music(s.colors, mut v, p.playing, s.now_ms)
             v.space()
             draw_picture(mut v, "claude", s.claude, 16.0)
         } else {
@@ -174,20 +172,20 @@ priv fn draw_pill(s: State, mut v: ui.View<Msg>) {
             v.space()
         }
         if s.usage.limits is .Some(limits) && limits.session is .Some(session) {
-            let ink = bold_style(mut v, level_ink(session.level()), 11.0)
+            let ink = bold_style(mut v, level_ink(s.colors, session.level()), 11.0)
             v.text("used", percent_text(session), ink)
-            draw_ring(mut v, session)
+            draw_ring(s.colors, mut v, session)
         } else {
             v.text("used", if s.usage.problem is .None { "…" } else { "!" }, small)
         }
     }
 }
 
-priv fn icon_button(mut v: ui.View<Msg>, name: str, glyph: str, side_pt: f32, glyph_pt: f32, msg: Msg) {
+priv fn icon_button(colors: Palette, mut v: ui.View<Msg>, name: str, glyph: str, side_pt: f32, glyph_pt: f32, msg: Msg) {
     let style = v.style(ui.Style {
-        bg: .Some(night())
-        hover_bg: .Some(bark())
-        color: .Some(mist())
+        bg: .Some(colors.night)
+        hover_bg: .Some(colors.bark)
+        color: .Some(colors.mist)
         radius: side_pt / 2.0
         font: ui.Font { size_pt: glyph_pt, face: ICON_FACE, align: .Center }
     })
@@ -198,17 +196,17 @@ priv fn icon_button(mut v: ui.View<Msg>, name: str, glyph: str, side_pt: f32, gl
 }
 
 /// A Spotify badge: three arcs on a green disc.
-priv fn draw_badge(mut v: ui.View<Msg>) {
-    v.canvas_static("badge", ui.Size { w: 26.0, h: 26.0 }) { mut c =>
+priv fn draw_badge(colors: Palette, mut v: ui.View<Msg>) {
+    v.canvas("badge", ui.Size { w: 26.0, h: 26.0 }) { mut c, _ =>
         let middle = ui.canvas.Pt.new(13.0, 13.0)
         // A dark rim lifts the badge off the cover.
-        c.arc(middle, 6.5, 0.0, TAU, ui.canvas.StrokeStyle { width: 13.0, ..ui.canvas.StrokeStyle.plain(night()) })
+        c.arc(middle, 6.5, 0.0, TAU, ui.canvas.StrokeStyle { width: 13.0, ..ui.canvas.StrokeStyle.plain(colors.night) })
         c.arc(middle, 5.5, 0.0, TAU, ui.canvas.StrokeStyle { width: 11.0, ..ui.canvas.StrokeStyle.plain(leaf()) })
         for i in 0..3 {
             let radius = 14.0 - i.to_f32() * 3.6
             let reach: f32 = 0.45 - i.to_f32() * 0.01
             let up = 0.0 - TAU / 4.0 + 0.12
-            c.arc(ui.canvas.Pt.new(12.0, 22.5), radius, up - reach, up + reach, ui.canvas.StrokeStyle { width: 1.8, ..ui.canvas.StrokeStyle.plain(night()) })
+            c.arc(ui.canvas.Pt.new(12.0, 22.5), radius, up - reach, up + reach, ui.canvas.StrokeStyle { width: 1.8, ..ui.canvas.StrokeStyle.plain(colors.night) })
         }
     }
 }
@@ -218,12 +216,12 @@ priv fn draw_player(s: State, p: Player, mut v: ui.View<Msg>) {
         let side = ui.Sizing.Fixed { pt: COVER_SIDE + 6.0 }
         v.stack("art", ui.Box { w: side, h: side }) { mut v =>
             draw_picture(mut v, "cover", s.cover, COVER_SIDE)
-            v.col("corner", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v => draw_badge(mut v) }
+            v.col("corner", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v => draw_badge(s.colors, mut v) }
         }
         v.col("song", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-            let title = bold_style(mut v, mist(), 14.0)
-            let album = text_style(mut v, mist(), 11.5)
-            let artist = text_style(mut v, haze(), 11.5)
+            let title = bold_style(mut v, s.colors.mist, 14.0)
+            let album = text_style(mut v, s.colors.mist, 11.5)
+            let artist = text_style(mut v, s.colors.haze, 11.5)
             if s.song is .Some(song) {
                 v.text("title", shorten(song.title, 18), title)
                 if song.album.len() > 0 { v.text("album", shorten(song.album, 22), album) }
@@ -233,24 +231,24 @@ priv fn draw_player(s: State, p: Player, mut v: ui.View<Msg>) {
                 v.text("artist", "Nothing playing", artist)
             }
             v.row("controls", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
-                icon_button(mut v, "Previous track", "\u{f8ac}", 28.0, 12.0, .Control(.Previous))
+                icon_button(s.colors, mut v, "Previous track", "\u{f8ac}", 28.0, 12.0, .Control(.Previous))
                 if p.playing {
-                    icon_button(mut v, "Pause", "\u{f8ae}", 28.0, 14.0, .Control(.PlayPause))
+                    icon_button(s.colors, mut v, "Pause", "\u{f8ae}", 28.0, 14.0, .Control(.PlayPause))
                 } else {
-                    icon_button(mut v, "Play", "\u{f5b0}", 28.0, 14.0, .Control(.PlayPause))
+                    icon_button(s.colors, mut v, "Play", "\u{f5b0}", 28.0, 14.0, .Control(.PlayPause))
                 }
-                icon_button(mut v, "Next track", "\u{f8ad}", 28.0, 12.0, .Control(.Next))
+                icon_button(s.colors, mut v, "Next track", "\u{f8ad}", 28.0, 12.0, .Control(.Next))
             }
         }
     }
 }
 
-priv fn draw_limit(mut v: ui.View<Msg>, name: str, limit: Option<Limit>, s: State) {
+priv fn draw_limit(s: State, mut v: ui.View<Msg>, name: str, limit: Option<Limit>) {
     let .Some(l) = limit else { return }
-    let label = text_style(mut v, haze(), 11.0)
-    let number = bold_style(mut v, level_ink(l.level()), 11.0)
-    let track = v.style(ui.Style { bg: .Some(bark()), radius: 2.5, clip_children: true })
-    let fill = v.style(ui.Style { bg: .Some(level_ink(l.level())), radius: 2.5 })
+    let label = text_style(mut v, s.colors.haze, 11.0)
+    let number = bold_style(mut v, level_ink(s.colors, l.level()), 11.0)
+    let track = v.style(ui.Style { bg: .Some(s.colors.bark), radius: 2.5, clip_children: true })
+    let fill = v.style(ui.Style { bg: .Some(level_ink(s.colors, l.level())), radius: 2.5 })
     // Dim numbers that a failed refresh left behind.
     let dim = v.style(ui.Style { opacity: if s.usage.problem is .None { 1.0 } else { 0.5 } })
     v.col(name, ui.Box { w: .Fill, gap: 5.0, style: dim }) { mut v =>
@@ -269,18 +267,18 @@ priv fn draw_limit(mut v: ui.View<Msg>, name: str, limit: Option<Limit>, s: Stat
 priv fn draw_limits(s: State, mut v: ui.View<Msg>) {
     v.col("claude", ui.Box { w: .Fixed { pt: LIMITS_WIDTH }, gap: 9.0 }) { mut v =>
         v.row("heading", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-            let title = bold_style(mut v, mist(), 16.0)
+            let title = bold_style(mut v, s.colors.mist, 16.0)
             draw_picture(mut v, "icon", s.claude, 22.0)
             v.text("title", "Claude", title)
             v.space()
             // The notch has no taskbar entry, so this is the way to quit it.
-            icon_button(mut v, "Quit", "\u{e711}", 22.0, 8.0, .Quit)
+            icon_button(s.colors, mut v, "Quit", "\u{e711}", 22.0, 8.0, .Quit)
         }
         if s.usage.limits is .Some(limits) {
-            draw_limit(mut v, "5 hour", limits.session, s)
-            draw_limit(mut v, "7 day", limits.weekly, s)
+            draw_limit(s, mut v, "5 hour", limits.session)
+            draw_limit(s, mut v, "7 day", limits.weekly)
         } else {
-            let muted = text_style(mut v, haze(), 12.0)
+            let muted = text_style(mut v, s.colors.haze, 12.0)
             v.text("status", status_text(s.usage), muted)
         }
     }
@@ -300,14 +298,14 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let h = v.spring("h", target.h, ui.motion.SETTLE)
     let radius: f32 = if s.open { 26.0 } else { 14.0 }
     let body = v.style(ui.Style {
-        bg: .Some(night()), clip_children: true
+        bg: .Some(s.colors.night), clip_children: true
         radii: .Some(ui.CornerRadii { bl: radius, br: radius })
     })
     v.row("edge", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Center }) { mut v =>
-        draw_ear(mut v, "left ear", 0.0)
+        draw_ear(s.colors, mut v, "left ear", 0.0)
         v.col("body", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: body }) { mut v =>
             if s.open { draw_card(s, mut v) } else { draw_pill(s, mut v) }
         }
-        draw_ear(mut v, "right ear", EAR)
+        draw_ear(s.colors, mut v, "right ear", EAR)
     }
 }

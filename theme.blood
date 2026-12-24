@@ -1,0 +1,150 @@
+/// Colours that follow the desktop wallpaper.
+namespace blotch
+
+const WATCH_EVERY_NS: u64 = 2_000_000_000
+const SPI_GETDESKWALLPAPER: u32 = 0x73
+const COLOR_DESKTOP: i32 = 1
+/// Longest wallpaper path Windows returns, in UTF-16 units.
+const PATH_UNITS: u32 = 260
+
+// The wallpaper is shrunk to this many pixels before it is measured.
+const SAMPLE_W: u32 = 64
+const SAMPLE_H: u32 = 36
+/// Slices of the colour wheel.
+const HUES: u64 = 24
+
+shareable extern service Desktop {
+    fn parameter(action: u32, size: u32, @ptr mut text: [u16], flags: u32) -> i32 = "SystemParametersInfoW";
+    fn system_color(index: i32) -> u32 = "GetSysColor";
+}
+
+/// The colours the notch is drawn in, from darkest to lightest, and the one that stands out.
+@derive(Copy, Eq)
+struct Palette {
+    night: ui.Color
+    bark: ui.Color
+    haze: ui.Color
+    mist: ui.Color
+    accent: ui.Color
+}
+
+/// Hue, saturation and value, each from 0 to 1.
+@derive(Copy)
+struct Hsv {
+    h: f32
+    s: f32
+    v: f32
+}
+
+fn Hsv.of(r: u8, g: u8, b: u8) -> Hsv {
+    let red = r.to_f32() / 255.0
+    let green = g.to_f32() / 255.0
+    let blue = b.to_f32() / 255.0
+    let top = std.f32.max(red, std.f32.max(green, blue))
+    let spread = top - std.f32.min(red, std.f32.min(green, blue))
+    if spread <= 0.0 { return Hsv { h: 0.0, s: 0.0, v: top } }
+    let sixth: f32 = if top == red {
+        (green - blue) / spread
+    } else if top == green {
+        2.0 + (blue - red) / spread
+    } else {
+        4.0 + (red - green) / spread
+    }
+    Hsv { h: (if sixth < 0.0 { sixth + 6.0 } else { sixth }) / 6.0, s: spread / top, v: top }
+}
+
+/// One red, green or blue level. `offset` is 5, 3 and 1 for them in turn.
+priv fn channel(c: Hsv, offset: f32) -> u8 {
+    let k = offset + c.h * 6.0
+    let around = if k >= 6.0 { k - 6.0 } else { k }
+    let dip = std.f32.max(std.f32.min(std.f32.min(around, 4.0 - around), 1.0), 0.0)
+    std.f32.round((c.v - c.v * c.s * dip) * 255.0).to_u8()
+}
+
+fn Hsv.color(c: Hsv) -> ui.Color { ui.Color.srgb(channel(c, 5.0), channel(c, 3.0), channel(c, 1.0), 1.0) }
+
+/// Dark shades and light ink in the main hue of `pixels` (RGBA). A grey picture gives greys.
+fn Palette.matching(pixels: [u8]) -> Palette {
+    let wheel: [f32; 24] = [0.0; 24]
+    let vividness: f32 = 0.0
+    let count = pixels.len() / 4
+    for i in 0..count {
+        let c = Hsv.of(pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2])
+        let vivid = c.s * c.v
+        vividness += vivid
+        let slice = std.num.min<u64>((c.h * HUES.to_f32()).to_u64(), HUES - 1)
+        // Squared, so a small bright area outweighs a large dull one.
+        wheel[slice] = wheel[slice] + vivid * vivid
+    }
+    let best: u64 = 0
+    for i in 1..HUES { if wheel[i] > wheel[best] { best = i } }
+    let h = (best.to_f32() + 0.5) / HUES.to_f32()
+    // Below 2% the colour is noise. From 10% the wallpaper counts as fully coloured.
+    let average = if count == 0 { 0.0 } else { vividness / count.to_f32() }
+    let tint = std.f32.max(std.f32.min((average - 0.02) / 0.08, 1.0), 0.0)
+    Palette {
+        night: Hsv { h, s: 0.6 * tint, v: 0.04 + 0.08 * tint }.color()
+        bark: Hsv { h, s: 0.4 * tint, v: 0.22 + 0.06 * tint }.color()
+        haze: Hsv { h, s: 0.18 * tint, v: 0.66 }.color()
+        mist: Hsv { h, s: 0.05 * tint, v: 0.92 }.color()
+        accent: Hsv { h, s: 0.5 * tint, v: 0.92 + 0.08 * tint }.color()
+    }
+}
+
+/// The greys shown until the wallpaper has been read.
+fn Palette.plain() -> Palette { Palette.matching([]) }
+
+/// What tells one desktop background from the next.
+@derive(Eq)
+struct Backdrop {
+    /// Empty when the desktop is a plain colour.
+    path: str
+    changed_ns: i64
+    color: u32
+}
+
+/// `copy` is where Windows keeps the current wallpaper as a JPEG or PNG, whatever the original was.
+priv fn current_backdrop(copy: str) -> Backdrop needs { Desktop, std.sys.Fs } {
+    let units: [u16; 260] = [0; 260]
+    let _ = Desktop.parameter(SPI_GETDESKWALLPAPER, PATH_UNITS, mut units, 0)
+    let length: u64 = 0
+    while length < 260 && units[length] != 0 { length += 1 }
+    let changed_ns: i64 = try { std.sys.Fs.stat(copy)?.modified.ns } catch { _ => 0 }
+    Backdrop {
+        path: std.utf16.utf16_to_utf8_lossy(units[0..length])
+        changed_ns
+        color: Desktop.system_color(COLOR_DESKTOP)
+    }
+}
+
+priv fn read_picture(path: str) -> Option<Palette> needs { std.sys.Fs } {
+    try {
+        let full = image.decode(std.sys.Fs.read(path)?.view_of(), image.Caps.default())?
+        let small = image.resize(full, SAMPLE_W, SAMPLE_H)?
+        .Some(Palette.matching(small.pixels.view_of()))
+    } catch { _ => .None }
+}
+
+/// The palette for `backdrop`, or `None` while its picture cannot be read.
+priv fn palette_for(backdrop: Backdrop, copy: str) -> Option<Palette> needs { std.sys.Fs } {
+    if backdrop.path.len() == 0 {
+        // Windows orders the bytes blue, green, red.
+        let c = backdrop.color
+        let pixel: [u8; 4] = [(c & 255).to_u8(), ((c >> 8) & 255).to_u8(), ((c >> 16) & 255).to_u8(), 255]
+        return .Some(Palette.matching(pixel))
+    }
+    if read_picture(copy) is .Some(p) { .Some(p) } else { read_picture(backdrop.path) }
+}
+
+/// Keeps `colors` matched to the desktop until `stop` is set.
+fn keep_matching(copy: str, colors: Mutex<Palette>, stop: std.sync.WaitFlag) needs { Desktop, std.sys.Fs } {
+    let seen: Option<Backdrop> = .None
+    loop {
+        let backdrop: Option<Backdrop> = .Some(current_backdrop(copy))
+        if backdrop != seen && backdrop is .Some(b) && palette_for(b, copy) is .Some(p) {
+            colors.with { mut c => c = p }
+            seen = backdrop
+        }
+        if stop.wait_timeout(WATCH_EVERY_NS) { break }
+    }
+}
