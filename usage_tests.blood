@@ -32,7 +32,7 @@ test "the curl config names the token once" {
 
 test "reply status decides the outcome" {
     assert reply_from("{\"five_hour\":{\"utilization\":5.0,\"resets_at\":null}}200")
-        == .Ok(Limits { session: .Some(Limit { percent: 5.0, resets_at: .None }), weekly: .None })
+        == .Ok(Limits { short: .Some(Limit { percent: 5.0, minutes: 300 }) })
     assert reply_from("{}401") == .Err(.SignedOut)
     assert reply_from("{}429") == .Err(.Unavailable)
     assert reply_from("<html>200") == .Err(.Unavailable)

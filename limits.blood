@@ -1,4 +1,4 @@
-/// Claude usage limits: decoding the usage reply and phrasing it for the notch.
+/// Usage limits: reading each agent's reply and phrasing it for the notch.
 namespace blotch
 
 /// How close a limit is to running out.
@@ -9,22 +9,26 @@ pub enum Level {
     Critical
 }
 
-/// One rolling usage window.
+/// One usage window.
 @derive(Copy, Eq, Show)
 pub struct Limit {
     /// Percent used, 0 to 100.
     pub percent: f64
     /// When the window resets, in Unix seconds. `.None` until the window has started.
-    pub resets_at: Option<i64>
+    pub resets_at: Option<i64> = .None
+    /// Length of the window, or 0 when the agent does not say.
+    pub minutes: i64 = 0
 }
 
-/// The limits the notch shows. A window the account does not have is `.None`.
+/// The limits of one agent, the shorter window first. A window the account lacks is `.None`.
 @derive(Copy, Eq, Show)
 pub struct Limits {
-    pub session: Option<Limit>
-    pub weekly: Option<Limit>
+    pub short: Option<Limit> = .None
+    pub long: Option<Limit> = .None
 }
 
+const FIVE_HOURS: i64 = 300
+const WEEK: i64 = 10_080
 const WARNING_PERCENT: f64 = 75.0
 const CRITICAL_PERCENT: f64 = 90.0
 
@@ -42,22 +46,178 @@ priv fn clamp_percent(p: f64) -> f64 {
     if p > 100.0 { 100.0 } else if p > 0.0 { p } else { 0.0 }
 }
 
-priv fn read_limit(root: std.json.Cursor, key: str) -> Option<Limit> fails { std.json.Bad, std.Malformed } {
-    let .Some(window) = root.opt_field(key)? else { return .None }
-    let .Some(percent) = window.opt_f64("utilization")? else { return .None }
-    let resets_at: Option<i64> = .None
-    if window.opt_str("resets_at")? is .Some(text) {
-        resets_at = .Some(std.time.parse_rfc3339(text)?.ns / 1_000_000_000)
-    }
-    .Some(Limit { percent: clamp_percent(percent), resets_at })
+/// Whether the account has no limits at all.
+fn Limits.is_empty(l: Limits) -> bool { l.short is .None && l.long is .None }
+
+/// The limit closest to running out.
+pub fn Limits.tightest(l: Limits) -> Option<Limit> {
+    let .Some(short) = l.short else { return l.long }
+    let .Some(long) = l.long else { return l.short }
+    .Some(if long.percent > short.percent { long } else { short })
 }
 
-/// Decodes the body of `GET /api/oauth/usage`.
-pub fn Limits.parse(body: [u8]) -> Limits fails { std.json.Bad, std.Malformed } {
-    let root = std.json.Cursor.new(body)
-    Limits {
-        session: read_limit(root, "five_hour")?
-        weekly: read_limit(root, "seven_day")?
+/// What to call a window of this length, such as `5 hour` or `7 day`.
+fn window_name(minutes: i64) -> str {
+    // Months are not all equally long, so days are rounded.
+    if minutes >= 1440 { return "${(minutes + 720) / 1440} day" }
+    if minutes >= 60 { return "${(minutes + 30) / 60} hour" }
+    if minutes > 0 { "${minutes} minute" } else { "Used" }
+}
+
+/// Unix seconds of a timestamp such as `2026-12-24T20:00:00Z`. A missing or zero one is `.None`.
+priv fn read_time(at: std.json.Cursor, key: str) -> Option<i64> fails { std.json.Bad, std.Malformed } {
+    let .Some(text) = at.opt_str(key)? else { return .None }
+    if text.len() == 0 { return .None }
+    let seconds = std.time.parse_rfc3339(text)?.ns / 1_000_000_000
+    if seconds > 0 { .Some(seconds) } else { .None }
+}
+
+/// Minutes from `start` to `end`, or 0 when either is unknown.
+priv fn minutes_between(start: Option<i64>, end: Option<i64>) -> i64 {
+    let .Some(from) = start else { return 0 }
+    let .Some(to) = end else { return 0 }
+    if to > from { (to - from) / 60 } else { 0 }
+}
+
+priv fn claude_limit(root: std.json.Cursor, key: str, minutes: i64) -> Option<Limit> fails { std.json.Bad, std.Malformed } {
+    let .Some(window) = root.opt_field(key)? else { return .None }
+    let .Some(percent) = window.opt_f64("utilization")? else { return .None }
+    .Some(Limit { percent: clamp_percent(percent), resets_at: read_time(window, "resets_at")?, minutes })
+}
+
+/// Reads `GET https://api.anthropic.com/api/oauth/usage`.
+priv fn claude_limits(root: std.json.Cursor) -> Limits fails { std.json.Bad, std.Malformed } {
+    Limits { short: claude_limit(root, "five_hour", FIVE_HOURS)?, long: claude_limit(root, "seven_day", WEEK)? }
+}
+
+priv fn codex_limit(limits: std.json.Cursor, key: str) -> Option<Limit> fails { std.json.Bad } {
+    let .Some(window) = limits.opt_field(key)? else { return .None }
+    let .Some(percent) = window.opt_f64("used_percent")? else { return .None }
+    .Some(Limit {
+        percent: clamp_percent(percent)
+        resets_at: window.opt_i64("reset_at")?
+        minutes: window.i64_or("limit_window_seconds", 0)? / 60
+    })
+}
+
+/// Reads `GET https://chatgpt.com/backend-api/wham/usage`.
+priv fn codex_limits(root: std.json.Cursor) -> Limits fails { std.json.Bad, std.Malformed } {
+    let .Some(limits) = root.opt_field("rate_limit")? else { return Limits {} }
+    Limits { short: codex_limit(limits, "primary_window")?, long: codex_limit(limits, "secondary_window")? }
+}
+
+/// Percent of an allowance such as `{"used": 5, "limit": 20}`.
+priv fn share(root: std.json.Cursor, group: str, key: str) -> Option<f64> fails { std.json.Bad } {
+    let .Some(parent) = root.opt_field(group)? else { return .None }
+    let .Some(allowance) = parent.opt_field(key)? else { return .None }
+    let .Some(limit) = allowance.opt_f64("limit")? else { return .None }
+    if limit > 0.0 { .Some(allowance.f64_or("used", 0.0)? / limit * 100.0) } else { .None }
+}
+
+/// Percent of the plan's monthly allowance that is used, however this plan reports it.
+priv fn cursor_percent(root: std.json.Cursor) -> Option<f64> fails { std.json.Bad } {
+    if root.opt_field("individualUsage")? is .Some(person) && person.opt_field("plan")? is .Some(plan) {
+        if plan.opt_f64("totalPercentUsed")? is .Some(total) { return .Some(total) }
+        let auto = plan.opt_f64("autoPercentUsed")?
+        let api = plan.opt_f64("apiPercentUsed")?
+        if auto is .Some(a) && api is .Some(b) { return .Some((a + b) / 2.0) }
+        if auto is .Some(a) { return .Some(a) }
+        if api is .Some(b) { return .Some(b) }
+    }
+    if share(root, "individualUsage", "plan")? is .Some(p) { return .Some(p) }
+    if share(root, "individualUsage", "overall")? is .Some(p) { return .Some(p) }
+    share(root, "teamUsage", "pooled")?
+}
+
+/// Reads `GET https://cursor.com/api/usage-summary`.
+priv fn cursor_limits(root: std.json.Cursor) -> Limits fails { std.json.Bad, std.Malformed } {
+    let .Some(percent) = cursor_percent(root)? else { return Limits {} }
+    let end = read_time(root, "billingCycleEnd")?
+    let minutes = minutes_between(read_time(root, "billingCycleStart")?, end)
+    Limits { short: .Some(Limit { percent: clamp_percent(percent), resets_at: end, minutes }) }
+}
+
+/// Reads `POST https://cursor.com/api/dashboard/get-sand-usage-status`, where "sand" is Cursor's
+/// name for Grok Bot. Accounts without an allowance get no limits.
+priv fn grok_bot_limits(root: std.json.Cursor) -> Limits fails { std.json.Bad, std.Malformed } {
+    let paid = if root.opt_bool("includedLimitZero")? is .Some(none) { !none } else { root.bool_or("hasNonZeroIncludedLimit", false)? }
+    let on_trial = root.opt_str("sandTrialExpiresAt")? is .Some(_)
+    let .Some(percent) = root.opt_f64("usagePercent")? else { return Limits {} }
+    if paid { return Limits { short: .Some(Limit { percent: clamp_percent(percent), resets_at: read_time(root, "nextResetTimestampUtc")?, minutes: WEEK }) } }
+    // A trial ends instead of resetting.
+    if on_trial { Limits { short: .Some(Limit { percent: clamp_percent(percent) }) } } else { Limits {} }
+}
+
+/// Reads `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits`.
+priv fn grok_limits(root: std.json.Cursor) -> Limits fails { std.json.Bad, std.Malformed } {
+    let config = root.field("config")?
+    let percent = config.opt_f64("creditUsagePercent")?
+    if percent is .None && config.opt_field("onDemandCap")? is .Some(cap) && config.opt_field("onDemandUsed")? is .Some(used) {
+        let most = cap.f64_or("val", 0.0)?
+        if most > 0.0 { percent = .Some(used.f64_or("val", 0.0)? / most * 100.0) }
+    }
+    let .Some(p) = percent else { return Limits {} }
+    let start: Option<i64> = .None
+    let end: Option<i64> = .None
+    if config.opt_field("currentPeriod")? is .Some(period) {
+        start = read_time(period, "start")?
+        end = read_time(period, "end")?
+    }
+    if end is .None {
+        start = read_time(config, "billingPeriodStart")?
+        end = read_time(config, "billingPeriodEnd")?
+    }
+    Limits { short: .Some(Limit { percent: clamp_percent(p), resets_at: end, minutes: minutes_between(start, end) }) }
+}
+
+/// Reads `agy usage --json`. Antigravity's command also reports other makers' models, which are
+/// left out.
+priv fn gemini_limits(root: std.json.Cursor) -> Limits fails { std.json.Bad, std.Malformed } {
+    let data = if root.opt_field("command")? is .Some(command) { command.field("data")? } else { root }
+    let limits = Limits {}
+    let groups = data.field("groups")?
+    while groups.next_elem()? is .Some(group) {
+        if !group.str_or("name", "")?.starts_with("Gemini") { continue }
+        let buckets = group.field("buckets")?
+        while buckets.next_elem()? is .Some(bucket) {
+            let .Some(left) = bucket.opt_f64("remaining_fraction")? else { continue }
+            let weekly = bucket.str_or("window", "")? == "weekly"
+            let limit = Limit {
+                percent: clamp_percent((1.0 - left) * 100.0)
+                resets_at: read_time(bucket, "reset_time")?
+                minutes: if weekly { WEEK } else { FIVE_HOURS }
+            }
+            if weekly { limits.long = .Some(limit) } else { limits.short = .Some(limit) }
+        }
+    }
+    limits
+}
+
+priv fn muse_limit(allowance: std.json.Cursor, key: str, minutes: i64) -> Option<Limit> fails { std.json.Bad } {
+    let .Some(window) = allowance.opt_field(key)? else { return .None }
+    let .Some(percent) = window.opt_f64("usedPercent")? else { return .None }
+    let resets_at: Option<i64> = .None
+    if window.opt_f64("resetsAtMs")? is .Some(ms) && ms > 0.0 { resets_at = .Some((ms / 1000.0).to_i64()) }
+    .Some(Limit { percent: clamp_percent(percent), resets_at, minutes: window.i64_or("windowDurationMins", minutes)? })
+}
+
+/// Reads `muse usage --json`.
+priv fn muse_limits(root: std.json.Cursor) -> Limits fails { std.json.Bad, std.Malformed } {
+    let .Some(allowance) = root.opt_field("allowance")? else { return Limits {} }
+    Limits { short: muse_limit(allowance, "window", FIVE_HOURS)?, long: muse_limit(allowance, "weekly", WEEK)? }
+}
+
+/// Reads what the service or command of `agent` replied.
+fn Limits.parse(agent: Agent, reply: [u8]) -> Limits fails { std.json.Bad, std.Malformed } {
+    let root = std.json.Cursor.new(reply)
+    match agent {
+        .Claude => claude_limits(root)?
+        .Codex => codex_limits(root)?
+        .Gemini => gemini_limits(root)?
+        .Cursor => cursor_limits(root)?
+        .GrokBot => grok_bot_limits(root)?
+        .Grok => grok_limits(root)?
+        .Muse => muse_limits(root)?
     }
 }
 

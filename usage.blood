@@ -53,7 +53,7 @@ fn read_reply(output: [u8]) -> Limits fails { Problem } {
     let status = output[split..output.len()]
     if status.eq("401") || status.eq("403") { fail Problem.SignedOut }
     if !status.eq("200") { fail Problem.Unavailable }
-    try { Limits.parse(output[0..split])? } catch { _ => fail Problem.Unavailable }
+    try { Limits.parse(.Claude, output[0..split])? } catch { _ => fail Problem.Unavailable }
 }
 
 /// The files a fetch needs. Read from the environment once, on the main thread, because Blood

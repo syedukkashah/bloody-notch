@@ -1,38 +1,95 @@
 namespace blotch
 
-const REPLY: str = "{\"five_hour\":{\"utilization\":25.0,\"resets_at\":\"2026-12-24T20:00:00+00:00\",\"locked_reason\":null},\"seven_day\":{\"utilization\":45.0,\"resets_at\":\"2026-12-28T11:00:00+00:00\"},\"seven_day_opus\":null}"
-
-priv fn parse(text: str) -> Limits fails { std.json.Bad, std.Malformed } {
+priv fn limits_in(agent: Agent, text: str) -> Limits fails { std.json.Bad, std.Malformed } {
     let body = std.bytes.of_str(text)
-    Limits.parse(body.view_of())?
+    Limits.parse(agent, body.view_of())?
 }
 
-test "parses both windows" {
-    let limits = parse(REPLY)?
-    assert limits.session == .Some(Limit { percent: 25.0, resets_at: .Some(1_798_142_400) })
-    assert limits.weekly == .Some(Limit { percent: 45.0, resets_at: .Some(1_798_455_600) })
+test "Claude reports a session and a week" {
+    let limits = limits_in(.Claude, "{\"five_hour\":{\"utilization\":25.0,\"resets_at\":\"2026-12-24T20:00:00+00:00\",\"locked_reason\":null},\"seven_day\":{\"utilization\":45.0,\"resets_at\":\"2026-12-28T11:00:00.123456+00:00\"},\"seven_day_opus\":null}")?
+    assert limits.short == .Some(Limit { percent: 25.0, resets_at: .Some(1_798_142_400), minutes: 300 })
+    assert limits.long == .Some(Limit { percent: 45.0, resets_at: .Some(1_798_455_600), minutes: 10_080 })
 }
 
-test "null or missing windows are absent" {
-    let limits = parse("{\"five_hour\":null}")?
-    assert limits.session is .None
-    assert limits.weekly is .None
-}
-
-test "a window that has not started has no reset time" {
-    let limits = parse("{\"five_hour\":{\"utilization\":0.0,\"resets_at\":null}}")?
-    assert limits.session == .Some(Limit { percent: 0.0, resets_at: .None })
+test "null, missing and unstarted windows" {
+    assert limits_in(.Claude, "{\"five_hour\":null}")? == Limits {}
+    let fresh = limits_in(.Claude, "{\"five_hour\":{\"utilization\":0.0,\"resets_at\":null}}")?
+    assert fresh.short == .Some(Limit { percent: 0.0, minutes: 300 })
 }
 
 test "percent is clamped to 100" {
-    let limits = parse("{\"five_hour\":{\"utilization\":104.0,\"resets_at\":null}}")?
-    assert limits.session == .Some(Limit { percent: 100.0, resets_at: .None })
+    let limits = limits_in(.Claude, "{\"five_hour\":{\"utilization\":104.0,\"resets_at\":null}}")?
+    assert limits.short == .Some(Limit { percent: 100.0, minutes: 300 })
+}
+
+test "Codex says how long each window is" {
+    let limits = limits_in(.Codex, "{\"plan_type\":\"free\",\"rate_limit\":{\"allowed\":true,\"primary_window\":{\"used_percent\":3,\"limit_window_seconds\":2592000,\"reset_after_seconds\":580771,\"reset_at\":1798727771},\"secondary_window\":null}}")?
+    assert limits == Limits { short: .Some(Limit { percent: 3.0, resets_at: .Some(1_798_727_771), minutes: 43_200 }) }
+    assert limits_in(.Codex, "{\"rate_limit\":null}")? == Limits {}
+}
+
+test "Cursor reports a month in one of several ways" {
+    let month = "\"billingCycleStart\":\"2026-12-01T00:00:00.000Z\",\"billingCycleEnd\":\"2027-01-01T00:00:00.000Z\""
+    let total = limits_in(.Cursor, "{${month},\"individualUsage\":{\"plan\":{\"used\":1,\"limit\":2,\"autoPercentUsed\":10,\"apiPercentUsed\":30,\"totalPercentUsed\":12.5}}}")?
+    assert total == Limits { short: .Some(Limit { percent: 12.5, resets_at: .Some(1_798_761_600), minutes: 44_640 }) }
+    let split = limits_in(.Cursor, "{\"individualUsage\":{\"plan\":{\"autoPercentUsed\":10,\"apiPercentUsed\":30}}}")?
+    assert split == Limits { short: .Some(Limit { percent: 20.0 }) }
+    let counted = limits_in(.Cursor, "{\"individualUsage\":{\"plan\":{\"used\":500,\"limit\":2000}}}")?
+    assert counted == Limits { short: .Some(Limit { percent: 25.0 }) }
+    let team = limits_in(.Cursor, "{\"individualUsage\":{},\"teamUsage\":{\"pooled\":{\"used\":1,\"limit\":4}}}")?
+    assert team == Limits { short: .Some(Limit { percent: 25.0 }) }
+    assert limits_in(.Cursor, "{\"membershipType\":\"free\"}")? == Limits {}
+}
+
+test "Grok Bot counts only with an allowance or a trial" {
+    let paid = limits_in(.GrokBot, "{\"usagePercent\":40,\"nextResetTimestampUtc\":\"2026-12-28T11:00:00Z\",\"hasNonZeroIncludedLimit\":true}")?
+    assert paid == Limits { short: .Some(Limit { percent: 40.0, resets_at: .Some(1_798_455_600), minutes: 10_080 }) }
+    let trial = limits_in(.GrokBot, "{\"usagePercent\":40,\"nextResetTimestampUtc\":\"2026-12-28T11:00:00Z\",\"includedLimitZero\":true,\"sandTrialExpiresAt\":\"2026-12-30T00:00:00Z\"}")?
+    assert trial == Limits { short: .Some(Limit { percent: 40.0 }) }
+    assert limits_in(.GrokBot, "{\"usagePercent\":0,\"includedLimitZero\":true}")? == Limits {}
+    assert limits_in(.GrokBot, "{}")? == Limits {}
+}
+
+test "Grok reports credits for its current period" {
+    let weekly = limits_in(.Grok, "{\"config\":{\"creditUsagePercent\":68.3,\"currentPeriod\":{\"start\":\"2026-12-21T11:00:00Z\",\"end\":\"2026-12-28T11:00:00Z\"}}}")?
+    assert weekly == Limits { short: .Some(Limit { percent: 68.3, resets_at: .Some(1_798_455_600), minutes: 10_080 }) }
+    let capped = limits_in(.Grok, "{\"config\":{\"onDemandCap\":{\"val\":200},\"onDemandUsed\":{\"val\":50},\"billingPeriodEnd\":\"2026-12-28T11:00:00Z\"}}")?
+    assert capped == Limits { short: .Some(Limit { percent: 25.0, resets_at: .Some(1_798_455_600) }) }
+    assert limits_in(.Grok, "{\"config\":{}}")? == Limits {}
+}
+
+test "Antigravity reports what is left, and only Gemini counts" {
+    let limits = limits_in(.Gemini, "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.75,\"reset_time\":\"2026-12-28T11:00:00Z\"},{\"window\":\"5h\",\"remaining_fraction\":0.5,\"reset_time\":\"1970-01-01T00:00:00Z\"}]},{\"name\":\"Claude and GPT models\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.1}]}]}}}")?
+    assert limits.short == .Some(Limit { percent: 50.0, minutes: 300 })
+    assert limits.long == .Some(Limit { percent: 25.0, resets_at: .Some(1_798_455_600), minutes: 10_080 })
+}
+
+test "Muse reports a window and a week" {
+    let limits = limits_in(.Muse, "{\"schemaVersion\":1,\"allowance\":{\"tier\":\"Max\",\"window\":{\"usedPercent\":17.25,\"resetsAtMs\":1798142400000},\"weekly\":{\"usedPercent\":5,\"resetsAtMs\":1798455600000,\"windowDurationMins\":10080}},\"reason\":null}")?
+    assert limits.short == .Some(Limit { percent: 17.25, resets_at: .Some(1_798_142_400), minutes: 300 })
+    assert limits.long == .Some(Limit { percent: 5.0, resets_at: .Some(1_798_455_600), minutes: 10_080 })
+    assert limits_in(.Muse, "{\"schemaVersion\":1,\"allowance\":null,\"reason\":\"no_usage\"}")? == Limits {}
+}
+
+test "the tightest limit is the fullest one" {
+    let short = Limit { percent: 25.0, minutes: 300 }
+    let long = Limit { percent: 45.0, minutes: 10_080 }
+    assert Limits { short: .Some(short), long: .Some(long) }.tightest() == .Some(long)
+    assert Limits { short: .Some(short) }.tightest() == .Some(short)
+    assert Limits {}.tightest() is .None
+}
+
+test "windows are named after their length" {
+    assert window_name(300) == "5 hour"
+    assert window_name(10_080) == "7 day"
+    assert window_name(44_640) == "31 day"
+    assert window_name(0) == "Used"
 }
 
 test "a reply that is not JSON fails" {
     let failed = false
     try {
-        let _ = parse("<html>")?
+        let _ = limits_in(.Claude, "<html>")?
     } catch {
         std.json.Bad { .. } => { failed = true }
         std.Malformed { .. } => ()
@@ -41,9 +98,9 @@ test "a reply that is not JSON fails" {
 }
 
 test "level thresholds" {
-    assert Limit { percent: 74.9, resets_at: .None }.level() == .Normal
-    assert Limit { percent: 75.0, resets_at: .None }.level() == .Warning
-    assert Limit { percent: 90.0, resets_at: .None }.level() == .Critical
+    assert Limit { percent: 74.9 }.level() == .Normal
+    assert Limit { percent: 75.0 }.level() == .Warning
+    assert Limit { percent: 90.0 }.level() == .Critical
 }
 
 test "countdown wording" {

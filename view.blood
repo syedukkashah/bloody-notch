@@ -260,7 +260,7 @@ priv fn draw_pill(s: State, mut v: ui.View<Msg>) {
             draw_picture(mut v, "claude", s.claude, 18.0)
             v.space()
         }
-        if s.usage.limits is .Some(limits) && limits.session is .Some(session) {
+        if s.usage.limits is .Some(limits) && limits.short is .Some(session) {
             let ink = bold_style(mut v, level_ink(s.colors, session.level()), 11.0)
             v.text("used", percent_text(session), ink)
             draw_ring(s.colors, mut v, session)
@@ -379,8 +379,8 @@ priv fn draw_limits(s: State, mut v: ui.View<Msg>) {
             icon_button(s.colors, mut v, "Quit", "\u{e711}", 22.0, 8.0, .Quit)
         }
         if s.usage.limits is .Some(limits) {
-            draw_limit(s, mut v, "5 hour", limits.session)
-            draw_limit(s, mut v, "7 day", limits.weekly)
+            draw_limit(s, mut v, "5 hour", limits.short)
+            draw_limit(s, mut v, "7 day", limits.long)
         } else {
             let muted = text_style(mut v, s.colors.haze, 12.0)
             v.text("status", status_text(s.usage), muted)
