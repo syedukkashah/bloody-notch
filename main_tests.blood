@@ -8,3 +8,21 @@ test "the pointer is over the notch only inside its shape" {
     assert !is_over(screen, PILL, 960, 42)
     assert !is_over(screen, PILL, 960, -1)
 }
+
+test "an app beside the notch crowds it, the desktop does not" {
+    assert !is_crowded("Progman", "WorkerW", true)
+    assert is_crowded("Chrome_WidgetWin_1", "Chrome_WidgetWin_1", false)
+    assert is_crowded("Progman", "Chrome_WidgetWin_1", false)
+    // An open card covers its own surroundings, so the last answer stands.
+    assert is_crowded(OWN_CLASS, OWN_CLASS, true)
+    assert !is_crowded(OWN_CLASS, "Progman", false)
+}
+
+test "resting on the edge opens the card, clicking a tab there does not" {
+    let resting = next_opening(.None, true, false, 1_000)
+    assert resting == .Some(1_000 + REST_MS)
+    assert next_opening(resting, true, false, 1_200) == resting
+    let clicked = next_opening(resting, true, true, 1_300)
+    assert next_opening(clicked, true, false, 9_000) == .Some(NEVER)
+    assert next_opening(clicked, false, false, 9_000) is .None
+}

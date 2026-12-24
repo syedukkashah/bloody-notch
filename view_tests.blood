@@ -23,3 +23,10 @@ test "the window outlasts a closing card, then shrinks to the pill" {
     assert window_size(closing).h == CARD_WITH_PLAYER.h
     assert window_size(State { closed_ms: 1_000, now_ms: 1_000 + CLOSING_MS }).h == PILL.h
 }
+
+test "a crowded notch hides unless its card is showing" {
+    assert is_visible(State {})
+    assert !is_visible(State { crowded: true, now_ms: 9_000 })
+    assert is_visible(State { crowded: true, now_ms: 9_000, open: true })
+    assert is_visible(State { crowded: true, now_ms: 9_000, closed_ms: 8_900 })
+}

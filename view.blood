@@ -53,6 +53,10 @@ struct State {
     open: bool = false
     /// When the card last closed.
     closed_ms: i64 = 0
+    /// Whether an app reaches the screen edge here, such as a maximised browser with its tabs.
+    crowded: bool = false
+    /// When a pointer resting on the screen edge will open the card of a crowded notch.
+    opens_at: Option<i64> = .None
 }
 
 @derive(Copy, Eq)
@@ -73,9 +77,15 @@ fn shape(s: State) -> ui.app.Size {
     }
 }
 
+/// Whether the card is showing or still shrinking.
+priv fn is_unfolded(s: State) -> bool { s.open || s.now_ms < s.closed_ms + CLOSING_MS }
+
+/// Whether the notch shows at all. Only an open card may cover an app.
+fn is_visible(s: State) -> bool { !s.crowded || is_unfolded(s) }
+
 /// Size of the window. It holds the largest card until a closing one has finished shrinking.
 fn window_size(s: State) -> ui.app.Size {
-    let body = if s.open || s.now_ms < s.closed_ms + CLOSING_MS { CARD_WITH_PLAYER } else { PILL }
+    let body = if is_unfolded(s) { CARD_WITH_PLAYER } else { PILL }
     ui.app.Size.new(body.w + 2.0 * EAR, body.h)
 }
 

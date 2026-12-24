@@ -3,6 +3,13 @@ namespace blotch
 
 /// The usage endpoint throttles frequent callers, so ask sparingly.
 const FETCH_EVERY_NS: u64 = 180_000_000_000
+/// How long the pointer must rest on the screen edge to open the card over an app.
+const REST_MS: i64 = 400
+const NEVER: i64 = 0x7FFF_FFFF_FFFF_FFFF
+const VK_LBUTTON: i32 = 1
+const GA_ROOT: u32 = 2
+/// The window class Blood gives every window.
+const OWN_CLASS: str = "BloodUiWindowClass"
 
 /// Where the notch hangs and how the display scales points to pixels.
 @derive(Copy, Eq)
@@ -31,7 +38,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     } else {
         .None
     }
-    sh.window_with(.Notch, "blotch", ui.app.WindowSpec { kind: .OverlayHud { size, origin } })
+    sh.window_with(.Notch, "blotch", ui.app.WindowSpec { kind: .OverlayHud { size, origin, visible: is_visible(s) } })
     sh.on_close(.Quit)
     // Follows the pointer, moves the music bars and picks up fresh limits.
     sh.every("tick", std.time.millis(100), .Tick)
@@ -53,12 +60,53 @@ fn is_over(screen: Screen, size: ui.app.Size, px: i32, py: i32) -> bool {
     std.f32.abs(x) <= size.w / 2.0 && y >= 0.0 && y <= size.h
 }
 
-/// Opens the card while the pointer is on the notch and closes it once the pointer leaves.
+/// Class of the top-level window at a point, in points from the middle of the screen's top edge.
+priv fn class_at(screen: Screen, x: f32, y: f32) -> str needs { Win32 } {
+    let px = std.f32.round((screen.x + x) * screen.scale).to_i32()
+    let py = std.f32.round((screen.y + y) * screen.scale).to_i32()
+    // Windows takes both numbers packed into one, each as 32 bits. They are negative on a display
+    // to the left of or above the main one.
+    let point = ((py.to_i64() & 0xFFFF_FFFF) << 32) | (px.to_i64() & 0xFFFF_FFFF)
+    let window = Win32.window_at(point)
+    let name: [u16; 64] = [0; 64]
+    let length = Win32.window_class(Win32.ancestor(window, GA_ROOT), mut name, 64)
+    if length <= 0 { "" } else { std.utf16.utf16_to_utf8_lossy(name[0..length.to_u64()]) }
+}
+
+/// Whether windows of these classes on either side of the notch mean it would cover an app.
+/// `before` is the last answer, kept while an open card hides what is beside the notch.
+fn is_crowded(left: str, right: str, before: bool) -> bool {
+    if left == OWN_CLASS || right == OWN_CLASS { return before }
+    !is_desktop(left) || !is_desktop(right)
+}
+
+priv fn is_desktop(class: str) -> bool { class == "" || class == "Progman" || class == "WorkerW" }
+
+/// When a pointer on the screen edge will open the card. A click there is meant for the app
+/// below, for example its tabs, so it cancels the opening until the pointer has moved away.
+fn next_opening(before: Option<i64>, on_edge: bool, clicked: bool, now_ms: i64) -> Option<i64> {
+    if !on_edge { return .None }
+    if clicked { return .Some(NEVER) }
+    .Some(before ?? now_ms + REST_MS)
+}
+
+/// Opens the card for a pointer on the notch, and closes it once the pointer leaves. A notch that
+/// is out of an app's way opens only for a pointer resting on the screen edge.
 priv fn follow_pointer(mut s: State) needs { Win32 } {
     let .Some(screen) = s.screen else { return }
     let point: [i32; 2] = [0; 2]
     if Win32.cursor_position(mut point) == 0 { return }
-    let over = is_over(screen, shape(s), point[0], point[1])
+    let beside = PILL.w / 2.0 + EAR + 4.0
+    s.crowded = is_crowded(class_at(screen, 0.0 - beside, 12.0), class_at(screen, beside, 12.0), s.crowded)
+    let edge = ui.app.Size.new(PILL.w, 0.5 / screen.scale)
+    // Any nonzero state is a button held now or pressed since the last look.
+    let clicked = Win32.key_state(VK_LBUTTON) != 0
+    s.opens_at = next_opening(s.opens_at, is_over(screen, edge, point[0], point[1]), clicked, s.now_ms)
+    let over = if s.crowded && !s.open {
+        s.opens_at is .Some(at) && s.now_ms >= at
+    } else {
+        is_over(screen, shape(s), point[0], point[1])
+    }
     if s.open && !over { s.closed_ms = s.now_ms }
     s.open = over
 }

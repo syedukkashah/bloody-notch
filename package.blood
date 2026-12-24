@@ -15,7 +15,8 @@ Package {
             "OpenProcess", "QueryFullProcessImageNameW", "CloseHandle", "GetCursorPos",
             "RoInitialize", "RoGetActivationFactory", "WindowsCreateString", "WindowsDeleteString",
             "WindowsGetStringRawBuffer", "CreateStreamOverRandomAccessStream", "memcpy", "@indirect",
-            "SystemParametersInfoW", "GetSysColor",
+            "SystemParametersInfoW", "GetSysColor", "GetAsyncKeyState", "WindowFromPoint",
+            "GetAncestor", "GetClassNameW",
         ]
         windows: Link { libs: ["runtimeobject", "shcore"] }
     }
