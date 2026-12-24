@@ -195,7 +195,7 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<Usa
     // Only a Linux desktop without layer-shell has to be asked for the right place.
     let perch = Perch { settled: layered || std.os.windows() }
     let player: Option<Player> = .None
-    let claude = load_icon(std.path.join(assets, "claude.png"))
+    let claude = load_icon(std.path.join(assets, "agents/claude.png"))
     let seen: u64 = 0
     let greeted = false
     // Whether the question for a shortcut was waved away. It comes back at the next start.
