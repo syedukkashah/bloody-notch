@@ -1,4 +1,4 @@
-namespace notch
+namespace blotch
 
 test "only Spotify's own program matches" {
     assert is_spotify("C:\\Program Files\\WindowsApps\\SpotifyAB.SpotifyMusic_1\\Spotify.exe")

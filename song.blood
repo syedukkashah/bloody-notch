@@ -2,7 +2,7 @@
 ///
 /// This talks to Windows Runtime objects directly. Each object starts with a pointer to a table of
 /// functions, and the `*_SLOT` numbers are positions in those tables, from the Windows SDK headers.
-namespace notch
+namespace blotch
 
 // Sides in pixels of the cover on the card and on the pill. Each is close to its size on screen,
 // because shrinking a picture a lot while drawing makes it grainy.

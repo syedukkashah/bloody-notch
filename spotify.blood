@@ -2,7 +2,7 @@
 ///
 /// Spotify titles its window `Artist - Track` while playing and `Spotify Premium` or similar
 /// otherwise, and it obeys the same window message that keyboard media keys produce.
-namespace notch
+namespace blotch
 
 /// A playback command. The codes are Windows' `APPCOMMAND_MEDIA_*` values.
 @derive(Copy, Eq, Show)

@@ -1,5 +1,5 @@
 /// The Windows calls the notch makes itself. `package.blood` lists the same symbols.
-namespace notch
+namespace blotch
 
 extern service Win32 {
     fn find_window(parent: u64, after: u64, @ptr class: [u16], title: u64) -> u64 = "FindWindowExW";

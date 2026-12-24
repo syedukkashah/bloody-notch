@@ -1,5 +1,5 @@
 /// A notch at the top of the screen with the Claude limits and, while Spotify is open, its controls.
-namespace notch
+namespace blotch
 
 /// The usage endpoint throttles frequent callers, so ask sparingly.
 const FETCH_EVERY_NS: u64 = 180_000_000_000
@@ -31,7 +31,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     } else {
         .None
     }
-    sh.window_with(.Notch, "Claude limits", ui.app.WindowSpec { kind: .OverlayHud { size, origin } })
+    sh.window_with(.Notch, "blotch", ui.app.WindowSpec { kind: .OverlayHud { size, origin } })
     sh.on_close(.Quit)
     // Follows the pointer, moves the music bars and picks up fresh limits.
     sh.every("tick", std.time.millis(100), .Tick)

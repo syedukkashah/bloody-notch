@@ -1,4 +1,4 @@
-namespace notch
+namespace blotch
 
 test "the status line names what to do" {
     assert status_text(Usage {}) == "Loading Claude limits"

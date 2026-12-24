@@ -1,4 +1,4 @@
-namespace notch
+namespace blotch
 
 test "a cover that is not an image is dropped" {
     assert to_square("not an image", PILL_COVER) is .None

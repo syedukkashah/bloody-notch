@@ -1,5 +1,5 @@
 /// Claude usage limits: decoding the usage reply and phrasing it for the notch.
-namespace notch
+namespace blotch
 
 /// How close a limit is to running out.
 @derive(Copy, Eq, Show)

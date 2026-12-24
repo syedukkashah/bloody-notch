@@ -1,5 +1,5 @@
 /// What the notch looks like: a small pill that opens into a card under the pointer.
-namespace notch
+namespace blotch
 
 // Sizes in points. The ears are the outward curves where the notch meets the screen edge.
 const EAR: f32 = 10.0

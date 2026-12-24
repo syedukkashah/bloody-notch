@@ -1,11 +1,11 @@
-# Builds notch.exe. Tools live in D:\blood-tools; set BLOOD_TOOLS to use another folder.
+# Builds blotch.exe. Tools live in D:\blood-tools; set BLOOD_TOOLS to use another folder.
 $ErrorActionPreference = 'Stop'
 $tools = if ($env:BLOOD_TOOLS) { $env:BLOOD_TOOLS } else { 'D:\blood-tools' }
 . "$tools\env.ps1"
 Set-Location $PSScriptRoot
-$exe = "$PSScriptRoot\notch.exe"
+$exe = "$PSScriptRoot\blotch.exe"
 
-& blood build notch.main -o $exe
+& blood build blotch.main -o $exe
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Blood 0.0.22 only builds console programs, which open a terminal window. Mark this one as a
