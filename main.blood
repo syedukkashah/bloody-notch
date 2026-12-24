@@ -78,23 +78,55 @@ priv fn keep_fetching(paths: Paths, usage: Mutex<Usage>, stop: std.sync.WaitFlag
     }
 }
 
+/// Reads the Claude icon from the assets folder. `None` leaves the notch without it.
+priv fn load_icon(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try { to_square(std.sys.Fs.read(path)?.view_of(), PILL_COVER) } catch { _ => .None }
+}
+
+/// Puts the square picture `pixels` on the graphics card, in place of `old` if there is one.
+priv fn upload(mut w: ui.Window, old: ui.ImageId, pixels: Vec<u8>, side: u32) -> ui.ImageId needs { ui.WindowHost } {
+    w.replace_image(old, pixels.view_of(), side.to_u64(), side.to_u64())
+}
+
 /// Shows the notch until the user quits it.
-priv fn run_notch(usage: Mutex<Usage>) needs { std.sys.Clock, ui.WindowHost, Win32 } {
+priv fn run_notch(assets: str, usage: Mutex<Usage>, now: Mutex<NowPlaying>)
+    needs { std.sys.Clock, std.sys.Fs, ui.WindowHost, Win32 } {
     let runner = ui.app.Runner.open<Win, Msg>()
     defer runner.close()
     let fonts = ui.app.FontSet.new()
     fonts.add(ICON_FACE, "Segoe MDL2 Assets")
+    fonts.add(TEXT_FACE, std.path.join(assets, "inter\\Inter-Medium.ttf"))
+    fonts.add(BOLD_FACE, std.path.join(assets, "inter\\Inter-SemiBold.ttf"))
     runner.set_fonts(move fonts)
     let s = State {}
+    let claude = load_icon(std.path.join(assets, "claude.png"))
+    let seen: u64 = 0
     loop {
         s.usage = usage.with { mut u => u }
         s.now_ms = std.sys.Clock.wall().ns / 1_000_000
-        s.player = find_player(s.player)
+        s.player = find_player()
         follow_pointer(mut s)
         if !runner.next(mut s, shell, { _w, s, mut v => draw(s, mut v) }, update) { break }
         if s.command is .Some(command) {
             if s.player is .Some(p) { p.send(command) }
             s.command = .None
+        }
+        let news: Option<NowPlaying> = now.with { mut n => if n.version == seen { .None } else { .Some(n.clone()) } }
+        let _ = runner.with_window(.Notch) { mut w =>
+            if s.claude.is_none() && claude is .Some(pixels) { s.claude = upload(mut w, s.claude, pixels, PILL_COVER) }
+            if news is .Some(n) {
+                if n.song is .Some(song) && song.cover is .Some(cover) {
+                    s.cover = upload(mut w, s.cover, cover.card, CARD_COVER)
+                    s.small_cover = upload(mut w, s.small_cover, cover.pill, PILL_COVER)
+                } else {
+                    w.release_image(s.cover)
+                    w.release_image(s.small_cover)
+                    s.cover = ui.ImageId.none()
+                    s.small_cover = ui.ImageId.none()
+                }
+                s.song = n.song.clone()
+                seen = n.version
+            }
         }
         s.screen = screen_of(runner.window_handle(.Notch))
     }
@@ -103,15 +135,22 @@ priv fn run_notch(usage: Mutex<Usage>) needs { std.sys.Clock, ui.WindowHost, Win
 pub fn main() {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let paths = Paths.from_env()
+        let program = try { std.sys.Process.self_path()? } catch { _ => "" }
+        let assets = std.path.join(std.path.parent(program) ?? ".", "assets")
         let usage = Mutex.new(Usage {})
+        let now = Mutex.new(NowPlaying {})
         let stop = std.sync.WaitFlag.new()
         scope {
             let fetching = fork { keep_fetching(paths, usage, stop) }
-            provide { ui.WindowHost, Win32 } { run_notch(usage) }
+            // Windows Runtime methods are called by address, which Blood counts as unsafe.
+            let listening = fork { provide { std.Unsafe } { provide { WinRt } { keep_listening(now, stop) } } }
+            provide { ui.WindowHost, Win32 } { run_notch(assets, usage, now) }
             stop.notify_all()
             std.tasks.Task.join_ok(move fetching)
+            std.tasks.Task.join_ok(move listening)
         }
         std.sync.WaitFlag.close(move stop)
         let _ = Mutex.into_inner(move usage)
+        let _ = Mutex.into_inner(move now)
     }
 }

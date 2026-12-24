@@ -12,7 +12,7 @@ test "long track names are cut with an ellipsis" {
 }
 
 test "the shape follows the pointer and Spotify" {
-    let player = Player { window: 1, playing: false, artist: "", title: "" }
+    let player = Player { window: 1, playing: false }
     assert shape(State {}) == PILL
     assert shape(State { open: true }) == CARD
     assert shape(State { open: true, player: .Some(player) }) == CARD_WITH_PLAYER
