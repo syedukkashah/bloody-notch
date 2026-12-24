@@ -1,0 +1,18 @@
+namespace blotch
+
+priv fn reread(s: Settings) -> Settings { Settings.parse(std.bytes.of_str(s.to_json()).view_of()) }
+
+test "settings survive being saved" {
+    let all = Settings { look: .Glass, shortcut: Shortcut.parse("Ctrl+Alt+B"), asked: true }
+    assert reread(all) == all
+    let no_shortcut = Settings { asked: true }
+    assert reread(no_shortcut) == no_shortcut
+    assert reread(Settings {}) == Settings {}
+}
+
+test "unclear settings give the defaults" {
+    assert Settings.parse("") == Settings {}
+    assert Settings.parse("{\"look\": 3, \"shortcut\": \"Banana\"}") == Settings {}
+    // Written before there were shortcuts.
+    assert Settings.parse("{\"look\": \"glass\"}") == Settings { look: .Glass }
+}

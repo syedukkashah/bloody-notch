@@ -1,0 +1,118 @@
+/// The icon in the taskbar's notification area, where Windows first files it under hidden icons.
+///
+/// A click on it reaches the notch as if it were a system-wide shortcut, because those are the only
+/// messages from outside that Blood's windows pass on.
+namespace blotch
+
+extern service Shell {
+    fn create_window(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, owner: u64, menu: u64, module: u64, extra: u64) -> u64 = "CreateWindowExW";
+    fn destroy_window(window: u64) -> i32 = "DestroyWindow";
+    fn answer_with(window: u64, index: i32, answer: std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>) -> i64 = "SetWindowLongPtrW";
+    @c_symbol("blotch_tray_message")
+    fn tray_message_address() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+    fn default_answer(window: u64, message: u32, wparam: u64, lparam: i64) -> i64 = "DefWindowProcW";
+    fn related(window: u64, how: u32) -> u64 = "GetWindow";
+    fn notify_icon(action: u32, @ptr data: [u64]) -> i32 = "Shell_NotifyIconW";
+    fn load_image(module: u64, @ptr path: [u16], kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageW";
+    fn destroy_icon(icon: u64) -> i32 = "DestroyIcon";
+    fn system_metric(index: i32) -> i32 = "GetSystemMetrics";
+    fn create_menu() -> u64 = "CreatePopupMenu";
+    fn append_item(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
+    fn show_menu(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, window: u64, bounds: u64) -> i32 = "TrackPopupMenu";
+    fn destroy_menu(menu: u64) -> i32 = "DestroyMenu";
+    fn foreground() -> u64 = "GetForegroundWindow";
+    fn focus(window: u64) -> i32 = "SetForegroundWindow";
+}
+
+/// The message Windows sends for the icon, with the mouse event in `lparam`.
+const WM_TRAY: u32 = 0x8001
+const WM_HOTKEY: u32 = 0x312
+const WM_LBUTTONUP: i64 = 0x202
+const WM_RBUTTONUP: i64 = 0x205
+const GW_OWNER: u32 = 4
+const GWLP_WNDPROC: i32 = -4
+const WS_POPUP: u32 = 0x80000000
+const NIM_ADD: u32 = 0
+const NIM_MODIFY: u32 = 1
+const NIM_DELETE: u32 = 2
+/// The icon has a message, a picture and a tooltip.
+const NIF_ALL: u64 = 7
+/// Size of `NOTIFYICONDATAW` in 8-byte words, and where its tooltip starts.
+const ICON_DATA_WORDS: u64 = 122
+const TIP_WORD: u64 = 5
+const CHECK_EVERY_MS: i64 = 3_000
+
+/// Passes clicks on the icon to the notch, which owns this window.
+@c_fn("blotch_tray_message")
+pub fn tray_message(window: u64, message: u32, wparam: u64, lparam: i64) -> i64 needs { Shell, Win32 } {
+    if message != WM_TRAY { return Shell.default_answer(window, message, wparam, lparam) }
+    let key: u32 = if lparam == WM_LBUTTONUP { TOGGLE_KEY } else if lparam == WM_RBUTTONUP { MENU_KEY } else { 0 }
+    if key != 0 { let _ = Win32.post_message(Shell.related(window, GW_OWNER), WM_HOTKEY, key.to_u64(), 0) }
+    0
+}
+
+struct Tray {
+    /// The unseen window that receives the icon's messages.
+    window: u64 = 0
+    icon: u64 = 0
+    checked_ms: i64 = 0
+}
+
+priv fn Tray.notify(t: Tray, action: u32) -> bool needs { Shell } {
+    let data: [u64; 122] = [0; 122]
+    data[0] = ICON_DATA_WORDS * 8
+    data[1] = t.window
+    data[2] = 1 | (NIF_ALL << 32)
+    data[3] = WM_TRAY.to_u64()
+    data[4] = t.icon
+    let tip = std.utf16.utf8_to_utf16("blotch")
+    for i in 0..tip.len() { data[TIP_WORD + i / 4] = data[TIP_WORD + i / 4] | (tip[i].to_u64() << (i % 4 * 16)) }
+    Shell.notify_icon(action, data) != 0
+}
+
+/// Puts the icon in place, and back after the taskbar has restarted. `notch` is the notch's window.
+fn Tray.keep(mut t: Tray, notch: u64, picture: str, now_ms: i64) needs { Shell } {
+    if notch == 0 || now_ms < t.checked_ms + CHECK_EVERY_MS { return }
+    t.checked_ms = now_ms
+    if t.window == 0 {
+        let class = std.utf16.utf8_to_utf16("STATIC\0")
+        let title = std.utf16.utf8_to_utf16("blotch tray\0")
+        t.window = Shell.create_window(0, class.view_of(), title.view_of(), WS_POPUP, 0, 0, 0, 0, notch, 0, 0, 0)
+        if t.window == 0 { return }
+        let _ = Shell.answer_with(t.window, GWLP_WNDPROC, Shell.tray_message_address())
+        let path = std.utf16.utf8_to_utf16("${picture}\0")
+        // An icon (1) from a file (0x10), in the size the taskbar uses.
+        t.icon = Shell.load_image(0, path.view_of(), 1, Shell.system_metric(49), Shell.system_metric(50), 0x10)
+    }
+    if !t.notify(NIM_MODIFY) { let _ = t.notify(NIM_ADD) }
+}
+
+fn Tray.remove(t: Tray) needs { Shell } {
+    if t.window == 0 { return }
+    let _ = t.notify(NIM_DELETE)
+    let _ = Shell.destroy_icon(t.icon)
+    let _ = Shell.destroy_window(t.window)
+}
+
+@derive(Copy, Eq)
+enum Choice { Nothing, Toggle, Pick, Quit }
+
+/// Shows the icon's menu at the pointer and waits for a choice.
+fn Tray.ask(t: Tray, shortcut: Option<Shortcut>) -> Choice needs { Shell, Win32 } {
+    let point: [i32; 2] = [0; 2]
+    if t.window == 0 || Win32.cursor_position(mut point) == 0 { return .Nothing }
+    let menu = Shell.create_menu()
+    if menu == 0 { return .Nothing }
+    defer { let _ = Shell.destroy_menu(menu) }
+    let toggle = std.utf16.utf8_to_utf16(if shortcut is .Some(k) { "Show or hide\t${k.to_text()}\0" } else { "Show or hide\0" })
+    let pick = std.utf16.utf8_to_utf16(if shortcut is .Some(_) { "Change shortcut…\0" } else { "Choose a shortcut…\0" })
+    let quit = std.utf16.utf8_to_utf16("Quit blotch\0")
+    let _ = Shell.append_item(menu, 0, 1, toggle.view_of())
+    let _ = Shell.append_item(menu, 0, 2, pick.view_of())
+    let _ = Shell.append_item(menu, 0, 3, quit.view_of())
+    // Without focus the menu would stay open after a click elsewhere.
+    let _ = Shell.focus(t.window)
+    // Opens upwards (0x20) and returns the chosen item (0x100).
+    let chosen = Shell.show_menu(menu, 0x120, point[0], point[1], 0, t.window, 0)
+    if chosen == 1 { .Toggle } else if chosen == 2 { .Pick } else if chosen == 3 { .Quit } else { .Nothing }
+}

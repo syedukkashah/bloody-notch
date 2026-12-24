@@ -4,6 +4,10 @@ namespace blotch
 // Sizes in points. The ears are the outward curves where the notch meets the screen edge.
 const EAR: f32 = 10.0
 const PILL: ui.app.Size = ui.app.Size { w: 200.0, h: 32.0 }
+/// The pill while it says hello.
+const GREETING: ui.app.Size = ui.app.Size { w: 312.0, h: 36.0 }
+/// The card that asks for a shortcut.
+const PICKER: ui.app.Size = ui.app.Size { w: 330.0, h: 134.0 }
 const MARGIN: f32 = 22.0
 const GAP: f32 = 24.0
 const COVER_SIDE: f32 = 92.0
@@ -12,7 +16,7 @@ const LIMITS_WIDTH: f32 = 210.0
 const CARD: ui.app.Size = ui.app.Size { w: LIMITS_WIDTH + 2.0 * MARGIN, h: 134.0 }
 const CARD_WITH_PLAYER: ui.app.Size = ui.app.Size { w: PLAYER_WIDTH + GAP + LIMITS_WIDTH + 2.0 * MARGIN, h: 134.0 }
 
-/// How long the window keeps the card's size after closing, so the shrinking is not cut off.
+/// How long the window waits before it shrinks or hides, so the animation is not cut off.
 const CLOSING_MS: i64 = 450
 // Font slots: Windows' icon font, and two weights of Inter from the assets folder.
 const ICON_FACE: u8 = ui.FACE_USER
@@ -22,6 +26,9 @@ const BOLD_FACE: u8 = ui.FACE_USER + 2
 const LIFT: f32 = 12.0
 /// Windows rounds the corners of glass by this much.
 const GLASS_CORNER: f32 = 8.0
+// Numbers of the system-wide shortcuts: the one the user picked, and a right click on the tray icon.
+const TOGGLE_KEY: u32 = 1
+const MENU_KEY: u32 = 2
 const TAU: f32 = 6.2831855
 
 // Colours that mean something, so they stay the same on every wallpaper: a limit running low, a
@@ -56,6 +63,21 @@ struct State {
     screen: Option<Screen> = .None
     /// Whether the card is showing.
     open: bool = false
+    /// What the shortcut or the tray icon asked for, and whether a press is waiting for the main loop.
+    wish: Wish = .Auto
+    toggled: bool = false
+    /// Whether the tray icon's menu is waiting for the main loop.
+    menu: bool = false
+    shortcut: Option<Shortcut> = .None
+    /// Whether the user has been asked for a shortcut.
+    asked: bool = false
+    picking: Picking = .No
+    /// Whether the notch is up out of sight, and when it last started to go there.
+    tucked: bool = true
+    tucked_ms: i64 = 0
+    /// What to say, and until when.
+    greeting: str = ""
+    greeted_ms: i64 = 0
     /// When the card last closed.
     closed_ms: i64 = 0
     drawn: Drawn = Drawn {}
@@ -64,6 +86,22 @@ struct State {
     crowded: bool = false
     /// When a pointer resting on the screen edge will open the card of a crowded notch.
     opens_at: Option<i64> = .None
+}
+
+/// Where the shortcut last sent the notch.
+@derive(Copy, Eq, Show)
+enum Wish {
+    /// Shows over the desktop and stays out of the way of apps.
+    Auto
+    /// Shows its card, even over an app.
+    Shown
+    Away
+}
+
+/// The wish after another press: it hides a notch that is showing and shows one that is not.
+fn Wish.next(w: Wish, showing: bool, crowded: bool) -> Wish {
+    if showing { return if crowded || w is .Shown { .Auto } else { .Away } }
+    if crowded { .Shown } else { .Auto }
 }
 
 /// What the last frame showed.
@@ -80,13 +118,22 @@ enum Msg {
     Tick
     Control(Media)
     SwitchLook
+    Toggle
+    OpenMenu
+    /// Listen for a new shortcut, or stop asking for one.
+    Pick
+    SkipPicking
     Quit
 }
 
 /// Size of the black shape once it stops moving.
 fn shape(s: State) -> ui.app.Size {
-    if !s.open {
-        PILL
+    if s.tucked {
+        ui.app.Size.new(PILL.w, 0.0)
+    } else if !s.open {
+        if is_greeting(s) { GREETING } else { PILL }
+    } else if !(s.picking is .No) {
+        PICKER
     } else if s.player is .Some(_) {
         CARD_WITH_PLAYER
     } else {
@@ -100,8 +147,13 @@ fn is_frosted(s: State) -> bool { std.os.windows() && s.look is .Glass }
 /// Whether the card is showing or still shrinking.
 priv fn is_unfolded(s: State) -> bool { s.open || s.now_ms < s.closed_ms + CLOSING_MS }
 
-/// Whether the notch shows at all. Only an open card may cover an app.
-fn is_visible(s: State) -> bool { !s.crowded || is_unfolded(s) }
+fn is_greeting(s: State) -> bool { s.now_ms < s.greeted_ms }
+
+/// Whether the notch belongs out of sight. Only an open card or a greeting may cover an app.
+fn should_tuck(s: State) -> bool { !s.open && !is_greeting(s) && (s.crowded || s.wish is .Away) }
+
+/// Whether any of the notch shows, a leaving one included.
+fn is_visible(s: State) -> bool { !s.tucked || s.now_ms < s.tucked_ms + CLOSING_MS }
 
 /// Size of the window. It holds the largest card until a closing one has finished shrinking.
 fn window_size(s: State) -> ui.app.Size {
@@ -109,7 +161,7 @@ fn window_size(s: State) -> ui.app.Size {
     if is_frosted(s) { return ui.app.Size.new(s.drawn.size.w, s.drawn.size.h + LIFT) }
     // On Linux it never changes. There the pointer is only known relative to the window, and a window
     // that grows under a resting pointer would lose it. It lies below the apps, so it blocks none.
-    let body = if std.os.linux() || is_unfolded(s) { CARD_WITH_PLAYER } else { PILL }
+    let body = if std.os.linux() || is_unfolded(s) { CARD_WITH_PLAYER } else if s.now_ms < s.greeted_ms + CLOSING_MS { GREETING } else { PILL }
     ui.app.Size.new(body.w + 2.0 * EAR, body.h)
 }
 
@@ -158,9 +210,11 @@ priv fn draw_picture(mut v: ui.View<Msg>, key: str, picture: ui.ImageId, side: f
 }
 
 /// One outward curve: a square of night with a quarter circle left out of its outer lower corner.
-priv fn draw_ear(colors: Palette, mut v: ui.View<Msg>, key: str, cut_x: f32) {
+/// `room` is the height of the shape. An ear is never taller, so it leaves with a notch sliding away.
+priv fn draw_ear(colors: Palette, mut v: ui.View<Msg>, key: str, cut_x: f32, room: f32) {
+    let tall = std.f32.max(std.f32.min(EAR, room), 0.0)
     v.canvas(key, ui.Size { w: EAR, h: EAR }) { mut c, _ =>
-        c.set_clip(ui.Rect.new(0.0, 0.0, EAR, EAR))
+        c.set_clip(ui.Rect.new(0.0, 0.0, EAR, tall))
         let ink = ui.canvas.StrokeStyle { width: EAR * 0.5, ..ui.canvas.StrokeStyle.plain(colors.night) }
         c.arc(ui.canvas.Pt.new(cut_x, EAR), EAR * 1.25, 0.0, TAU, ink)
     }
@@ -194,7 +248,8 @@ priv fn draw_ring(colors: Palette, mut v: ui.View<Msg>, limit: Limit) {
 
 priv fn draw_pill(s: State, mut v: ui.View<Msg>) {
     let inset = v.style(ui.Style { pad: ui.Insets.xy(14.0, 0.0) })
-    v.row("pill", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 7.0, style: inset }) { mut v =>
+    // Its own height, so a shape sliding away takes it along instead of squeezing it.
+    v.row("pill", ui.Box { w: .Fill, h: .Fixed { pt: PILL.h }, align: .Center, gap: 7.0, style: inset }) { mut v =>
         let small = text_style(mut v, s.colors.haze, 11.0)
         if s.player is .Some(p) {
             draw_picture(mut v, "cover", s.small_cover, 20.0)
@@ -215,12 +270,25 @@ priv fn draw_pill(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn draw_greeting(s: State, mut v: ui.View<Msg>) {
+    let inset = v.style(ui.Style { pad: ui.Insets.xy(16.0, 0.0) })
+    v.row("greeting", ui.Box { w: .Fill, h: .Fixed { pt: GREETING.h }, align: .Center, justify: .Center, gap: 9.0, style: inset }) { mut v =>
+        draw_picture(mut v, "claude", s.claude, 18.0)
+        let ink = bold_style(mut v, s.colors.mist, 12.5)
+        v.text("words", s.greeting, ink)
+    }
+}
+
 priv fn icon_button(colors: Palette, mut v: ui.View<Msg>, name: str, glyph: str, side_pt: f32, glyph_pt: f32, msg: Msg) {
+    // Fits the glyph with a point to spare. Blood's own padding cuts it off, and more room moves it
+    // off centre.
+    let around = (side_pt - glyph_pt) / 2.0 - 1.0
     let style = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(colors.bark)
         color: .Some(colors.mist)
         radius: side_pt / 2.0
+        pad: ui.Insets.xy(around, around)
         font: ui.Font { size_pt: glyph_pt, face: ICON_FACE, align: .Center }
     })
     let side = ui.Sizing.Fixed { pt: side_pt }
@@ -320,6 +388,42 @@ priv fn draw_limits(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn text_button(s: State, mut v: ui.View<Msg>, label: str, main: bool, msg: Msg) {
+    let style = v.style(ui.Style {
+        bg: .Some(if main { s.colors.accent } else { s.colors.bark })
+        color: .Some(if main { s.colors.night.with_alpha(1.0) } else { s.colors.mist })
+        radius: 14.0
+        font: ui.Font { size_pt: 12.0, face: BOLD_FACE, align: .Center }
+    })
+    v.button_box(label, label, .Fixed { pt: 92.0 }, .Fixed { pt: 28.0 }, style, msg)
+}
+
+/// Asks for the shortcut that shows and hides the notch.
+priv fn draw_picker(s: State, mut v: ui.View<Msg>) {
+    let title = match s.picking {
+        .Taken(k) => "${k.to_text()} is taken"
+        .Listening => "Press the keys you want"
+        _ => "Pick a shortcut"
+    }
+    let hint = if s.picking.is_listening() { "Ctrl, Alt or Win with a letter, digit or F-key" } else { "It shows and hides blotch from anywhere." }
+    let note = if s.picking.is_listening() { "Esc cancels." } else { "Other apps can't use it while blotch runs." }
+    let inset = v.style(ui.Style { pad: ui.Insets.xy(MARGIN, 0.0) })
+    v.col("picker", ui.Box { w: .Fill, h: .Fill, justify: .Center, gap: 4.0, style: inset }) { mut v =>
+        let heading = bold_style(mut v, s.colors.mist, 15.0)
+        let words = text_style(mut v, s.colors.haze, 12.0)
+        v.text("title", title, heading)
+        v.text("hint", hint, words)
+        v.text("note", note, words)
+        if s.picking is .Asking {
+            let above = v.style(ui.Style { pad: ui.Insets { top: 6.0, left: 0.0, right: 0.0, bottom: 0.0 } })
+            v.row("buttons", ui.Box { gap: 8.0, style: above }) { mut v =>
+                text_button(s, mut v, "Choose", true, .Pick)
+                text_button(s, mut v, "No thanks", false, .SkipPicking)
+            }
+        }
+    }
+}
+
 priv fn draw_card(s: State, mut v: ui.View<Msg>) {
     let inset = v.style(ui.Style { pad: ui.Insets.xy(MARGIN, 0.0) })
     v.row("card", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: GAP, style: inset }) { mut v =>
@@ -329,6 +433,8 @@ priv fn draw_card(s: State, mut v: ui.View<Msg>) {
 }
 
 fn draw(s: State, mut v: ui.View<Msg>) -> Drawn {
+    v.key(.Hotkey { id: TOGGLE_KEY }, ui.Mods {}, .Toggle)
+    v.key(.Hotkey { id: MENU_KEY }, ui.Mods {}, .OpenMenu)
     let target = shape(s)
     let w = v.spring("w", target.w, ui.motion.SETTLE)
     let h = v.spring("h", target.h, ui.motion.SETTLE)
@@ -346,16 +452,16 @@ fn draw(s: State, mut v: ui.View<Msg>) -> Drawn {
     })
     let hovered = false
     v.row("edge", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Center, style: edge }) { mut v =>
-        if !glass { draw_ear(s.colors, mut v, "left ear", 0.0) }
-        v.col("body", ui.Box { w: body_w, h: body_h, style: body }) { mut v =>
+        if !glass { draw_ear(s.colors, mut v, "left ear", 0.0, h) }
+        v.col("body", ui.Box { w: body_w, h: body_h, justify: if s.open { .Center } else { .End }, style: body }) { mut v =>
             if std.os.linux() {
                 // Only something that can be clicked notices the pointer.
                 v.on_click(.Tick)
                 hovered = v.hover_within(v.last_id())
             }
-            if s.open { draw_card(s, mut v) } else { draw_pill(s, mut v) }
+            if s.open && !(s.picking is .No) { draw_picker(s, mut v) } else if s.open { draw_card(s, mut v) } else if is_greeting(s) { draw_greeting(s, mut v) } else { draw_pill(s, mut v) }
         }
-        if !glass { draw_ear(s.colors, mut v, "right ear", EAR) }
+        if !glass { draw_ear(s.colors, mut v, "right ear", EAR, h) }
     }
     Drawn { size: ui.app.Size.new(w, h), hovered }
 }

@@ -10,22 +10,26 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            // Windows: win32.blood, song.blood, theme.blood and glass.blood.
+            // Windows: win32.blood, song.blood, theme.blood, glass.blood and tray.blood.
             "FindWindowExW", "GetWindowTextW", "GetWindowThreadProcessId", "PostMessageW",
             "OpenProcess", "QueryFullProcessImageNameW", "CloseHandle", "GetCursorPos",
             "RoInitialize", "RoGetActivationFactory", "WindowsCreateString", "WindowsDeleteString",
             "WindowsGetStringRawBuffer", "CreateStreamOverRandomAccessStream", "memcpy", "@indirect",
             "SystemParametersInfoW", "GetSysColor", "GetAsyncKeyState", "WindowFromPoint",
             "GetAncestor", "GetClassNameW", "GetCurrentProcessId", "GetModuleHandleW", "GetProcAddress",
-            "LocalAlloc", "LocalFree", "RtlMoveMemory", "DwmSetWindowAttribute",
+            "GetLocalTime", "LocalAlloc", "LocalFree", "RtlMoveMemory", "DwmSetWindowAttribute",
+            "CreateWindowExW", "DestroyWindow", "SetWindowLongPtrW", "blotch_tray_message", "DefWindowProcW",
+            "GetWindow", "Shell_NotifyIconW", "LoadImageW", "DestroyIcon", "GetSystemMetrics",
+            "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu", "GetForegroundWindow",
+            "SetForegroundWindow",
             // Linux: linux.blood.
-            "getpid", "unsetenv", "free", "blood_linux_stage_layer", "xcb_*",
+            "getpid", "localtime_r", "unsetenv", "free", "blood_linux_stage_layer", "xcb_*",
         ]
         // Blood's window library needs these as well. It cannot name them itself, see build.sh.
         linux: Link {
             libs: ["wayland-client", "xkbcommon", "xcb", "xcb-randr", "wgpu_native", "harfbuzz", "fontconfig", "freetype", "dbus-1", "m"]
             ld_flags: ["-L/usr/local/lib"]
         }
-        windows: Link { libs: ["runtimeobject", "shcore"] }
+        windows: Link { libs: ["runtimeobject", "shcore", "shell32"] }
     }
 }

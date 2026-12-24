@@ -1,0 +1,10 @@
+namespace blotch
+
+test "the greeting fits the hour" {
+    assert greeting_for(5, 0) == MORNING[0]
+    assert greeting_for(11, 1) == MORNING[1]
+    assert greeting_for(12, 2) == AFTERNOON[2]
+    assert greeting_for(17, 3) == EVENING[3]
+    assert greeting_for(22, 0) == NIGHT[0]
+    assert greeting_for(4, 5) == NIGHT[1]
+}

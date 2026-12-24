@@ -1,0 +1,17 @@
+namespace blotch
+
+test "a shortcut survives being written down" {
+    let s = Shortcut { ctrl: true, alt: true, key: 0x42 }
+    assert s.to_text() == "Ctrl+Alt+B"
+    assert Shortcut.parse("Ctrl+Alt+B") == .Some(s)
+    assert Shortcut.parse(" win + shift + f12") == .Some(Shortcut { win: true, shift: true, key: 0x7B })
+    assert Shortcut.parse("Alt+Space") == .Some(Shortcut { alt: true, key: VK_SPACE })
+}
+
+test "keys meant for typing are no shortcut" {
+    assert Shortcut.parse("B") is .None
+    assert Shortcut.parse("Shift+B") is .None
+    assert Shortcut.parse("Ctrl+Alt") is .None
+    assert Shortcut.parse("Ctrl+Banana") is .None
+    assert Shortcut.parse("") is .None
+}

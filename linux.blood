@@ -7,6 +7,7 @@ namespace blotch
 
 extern service Unix {
     fn process_id() -> i32 = "getpid";
+    fn local_time(@ptr seconds: [i64], @ptr mut parts: [i32]) -> u64 = "localtime_r";
     fn forget_variable(@ptr name: [u8]) -> i32 = "unsetenv";
     /// Placement for the next window this thread opens on layer-shell, in the order of `LAYER`.
     fn place_layer(@ptr request: [u32], count: u64) = "blood_linux_stage_layer";
@@ -104,11 +105,13 @@ priv fn hidden_window(x: u64) -> u32 needs { Unix } {
 
 /// Hands the hidden X11 window to the window manager as a panel that stays below apps.
 /// Without a window manager to ask, it stays on top.
-fn Perch.settle() -> Perch needs { Unix } {
-    let x = Unix.connect(0, 0)
-    if x == 0 || Unix.broken(x) != 0 { return Perch {} }
+fn Perch.settle(mut p: Perch) needs { Unix } {
+    p.settled = true
+    if p.x == 0 { p.x = Unix.connect(0, 0) }
+    let x = p.x
+    if x == 0 || Unix.broken(x) != 0 { return }
     let window = hidden_window(x)
-    if window == 0 { return Perch {} }
+    if window == 0 { return }
     let kind: [u32; 1] = [atom_named(x, "_NET_WM_WINDOW_TYPE_DOCK")]
     let _ = Unix.set_property(x, 0, window, atom_named(x, "_NET_WM_WINDOW_TYPE"), ATOM, 32, 1, kind)
     let state: [u32; 4] = [
@@ -122,8 +125,11 @@ fn Perch.settle() -> Perch needs { Unix } {
     let attributes: [u32; 2] = [0, ENTER_AND_LEAVE]
     let _ = Unix.set_attributes(x, window, OVERRIDE_REDIRECT | EVENT_MASK, attributes)
     let _ = Unix.flush(x)
-    Perch { x, inside: false }
+    p.inside = false
 }
+
+/// Call before showing a window that was hidden: window managers forget all of the above then.
+fn Perch.unsettle(mut p: Perch) { if p.x != 0 { p.settled = false } }
 
 /// Catches up with the pointer entering and leaving, which Blood's X11 windows do not report.
 fn Perch.follow(mut p: Perch) needs { Unix } {
