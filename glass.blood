@@ -5,8 +5,6 @@
 /// is see-through but not blurred.
 namespace blotch
 
-const SETTINGS_FILE: str = "settings.json"
-
 @derive(Copy, Eq, Show)
 enum Look {
     /// Solid, in colours matched to the wallpaper.
@@ -16,27 +14,6 @@ enum Look {
 }
 
 fn Look.other(l: Look) -> Look { if l is .Glass { .Adaptive } else { .Glass } }
-
-/// Reads `{"look": "glass"}`. Anything else is the default look.
-fn Look.parse(settings: [u8]) -> Look {
-    let name = try { std.json.Cursor.new(settings).field("look")?.as_str()? } catch { _ => "" }
-    if name == "glass" { .Glass } else { .Adaptive }
-}
-
-fn Look.to_json(l: Look) -> str { if l is .Glass { "{\"look\": \"glass\"}\n" } else { "{\"look\": \"adaptive\"}\n" } }
-
-/// Reads the look from `settings.json` in `folder`.
-fn load_look(folder: str) -> Look needs { std.sys.Fs } {
-    try { Look.parse(std.sys.Fs.read(std.path.join(folder, SETTINGS_FILE))?.view_of()) } catch { _ => .Adaptive }
-}
-
-/// Remembers the look. A failure only means the next start uses the old one.
-fn save_look(folder: str, look: Look) needs { std.sys.Fs } {
-    try {
-        std.sys.Fs.make_dir_all(folder)?
-        std.sys.Fs.write(std.path.join(folder, SETTINGS_FILE), std.bytes.of_str(look.to_json()))?
-    } catch { _ => () }
-}
 
 /// The palette for glass: the dark shades let the blur through and the ink stays solid.
 fn Palette.glazed(p: Palette) -> Palette {
@@ -98,6 +75,8 @@ priv fn set_blur(window: u64, on: bool) needs { Glass } {
 /// whole window whatever is drawn on it, so a glass window has to be exactly the size of the notch.
 /// Returns whether the window was there to change.
 fn apply_look(look: Look) -> bool needs { Glass, Win32 } {
+    // On Linux only the desktop can blur behind a window, so glass is just see-through there.
+    if !std.os.windows() { return true }
     let window = own_window()
     if window == 0 { return false }
     let corners: [u32; 1] = [if look is .Glass { DWMWCP_ROUND } else { DWMWCP_DEFAULT }]

@@ -10,6 +10,7 @@ extern service Win32 {
     fn process_path(process: u64, flags: u32, @ptr mut path: [u16], mut length: u32) -> i32 = "QueryFullProcessImageNameW";
     fn close_handle(handle: u64) -> i32 = "CloseHandle";
     fn cursor_position(@ptr mut point: [i32]) -> i32 = "GetCursorPos";
+    fn local_time(@ptr mut parts: [u16]) = "GetLocalTime";
     fn key_state(key: i32) -> i16 = "GetAsyncKeyState";
     /// `point` holds x in the low half and y in the high half.
     fn window_at(point: i64) -> u64 = "WindowFromPoint";

@@ -5,6 +5,11 @@ namespace blotch
 const FETCH_EVERY_NS: u64 = 180_000_000_000
 /// How long the pointer must rest on the screen edge to open the card over an app.
 const REST_MS: i64 = 400
+/// How long the greeting stays.
+const GREET_MS: i64 = 5_000
+/// How long the notch confirms a new shortcut.
+const CONFIRM_MS: i64 = 3_000
+const RELEASE_MS: i64 = 1_000
 const NEVER: i64 = 0x7FFF_FFFF_FFFF_FFFF
 const VK_LBUTTON: i32 = 1
 const GA_ROOT: u32 = 2
@@ -28,6 +33,14 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Tick => ()
         .Control(command) => { s.command = .Some(command) }
         .SwitchLook => { s.look = s.look.other() }
+        .ShowAgent(agent) => { s.agent = agent }
+        .Toggle => { s.toggled = true }
+        .OpenMenu => { s.menu = true }
+        .Pick => { s.picking = .Listening }
+        .SkipPicking => {
+            s.picking = .No
+            s.asked = true
+        }
         .Quit => cmds.quit()
     }
 }
@@ -35,7 +48,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 priv fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     let size = window_size(s)
     let origin: Option<ui.app.Point> = if s.screen is .Some(at) {
-        .Some(ui.app.Point.new(at.x - size.w / 2.0, if s.look is .Glass { at.y - LIFT } else { at.y }))
+        .Some(ui.app.Point.new(at.x - size.w / 2.0, if is_frosted(s) { at.y - LIFT } else { at.y }))
     } else {
         .None
     }
@@ -51,7 +64,9 @@ priv fn screen_of(host: u64) -> Option<Screen> needs { ui.WindowHost } {
     let slot: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
     if ui.WindowHost.window_display(host, mut slot) != 1 { return .None }
     let frame = slot[0].frame.to_array()
-    .Some(Screen { x: frame[0] + frame[2] / 2.0, y: frame[1], scale: slot[0].scale })
+    // Linux desktops often have a panel along the top, and the notch hangs from that.
+    let top = if std.os.linux() { slot[0].visible.to_array()[1] } else { frame[1] }
+    .Some(Screen { x: frame[0] + frame[2] / 2.0, y: top, scale: slot[0].scale })
 }
 
 /// Whether the pixel (`px`, `py`) is on a shape of `size` hanging from the top of `screen`.
@@ -103,31 +118,53 @@ priv fn follow_pointer(mut s: State) needs { Win32 } {
     // Any nonzero state is a button held now or pressed since the last look.
     let clicked = Win32.key_state(VK_LBUTTON) != 0
     s.opens_at = next_opening(s.opens_at, is_over(screen, edge, point[0], point[1]), clicked, s.now_ms)
-    let over = if s.crowded && !s.open {
+    let over = if s.wish is .Shown || !(s.picking is .No) {
+        true
+    } else if s.wish is .Away {
+        false
+    } else if s.crowded && !s.open {
         s.opens_at is .Some(at) && s.now_ms >= at
     } else {
         is_over(screen, shape(s), point[0], point[1])
     }
-    if s.open && !over { s.closed_ms = s.now_ms }
-    s.open = over
+    set_open(mut s, over)
 }
 
-/// Refreshes `usage` until `stop` is set.
-priv fn keep_fetching(paths: Paths, usage: Mutex<Usage>, stop: std.sync.WaitFlag)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+/// Asks Windows for a system-wide shortcut. Blood names the modifiers after their Mac keys.
+priv fn register(mut w: ui.Window, k: Shortcut) -> bool needs { ui.WindowHost } {
+    w.register_hotkey(TOGGLE_KEY, k.key, ui.Mods { cmd: k.ctrl, opt: k.alt, shift: k.shift, ctrl: k.win })
+}
+
+/// Answers a press of the shortcut.
+fn toggle(mut s: State) {
+    s.wish = s.wish.next(!s.tucked, s.crowded)
+    s.toggled = false
+    s.picking = .No
+    s.greeted_ms = std.num.min<i64>(s.greeted_ms, s.now_ms)
+    set_open(mut s, false)
+    // A pointer that happens to rest on the edge must not open the card right away again.
+    s.opens_at = .Some(NEVER)
+}
+
+priv fn set_open(mut s: State, open: bool) {
+    if s.open && !open { s.closed_ms = s.now_ms }
+    s.open = open
+}
+
+/// Looks for every agent and refreshes its place in `usage`, until `stop` is set.
+priv fn keep_fetching(places: Places, usage: Mutex<[Usage; 7]>, stop: std.sync.WaitFlag)
+    needs { Sqlite, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     loop {
-        let result: Result<Limits, Problem> = try { .Ok(fetch_limits(paths)?) } catch { p => .Err(p) }
-        usage.with { mut u =>
-            match result {
-                .Ok(limits) => { u = Usage { limits: .Some(limits), problem: .None } }
-                .Err(p) => { u.problem = .Some(p) }
-            }
+        for i in 0..AGENTS.len() {
+            let fetched: Result<Limits, Problem> = try { .Ok(fetch_limits(AGENTS[i], places)?) } catch { p => .Err(p) }
+            usage.with { mut all => all[i] = all[i].after(AGENTS[i], fetched) }
+            if stop.is_set() { return }
         }
         if stop.wait_timeout(FETCH_EVERY_NS) { break }
     }
 }
 
-/// Reads the Claude icon from the assets folder. `None` leaves the notch without it.
+/// Reads an agent's icon from the assets folder. `None` leaves the notch without it.
 priv fn load_icon(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     try { to_square(std.sys.Fs.read(path)?.view_of(), PILL_COVER) } catch { _ => .None }
 }
@@ -138,38 +175,83 @@ priv fn upload(mut w: ui.Window, old: ui.ImageId, pixels: Vec<u8>, side: u32) ->
 }
 
 /// Shows the notch until the user quits it.
-priv fn run_notch(assets: str, settings: str, usage: Mutex<Usage>, now: Mutex<NowPlaying>, colors: Mutex<Palette>)
-    needs { std.sys.Clock, std.sys.Fs, ui.WindowHost, Win32, Glass } {
+priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Usage; 7]>, now: Mutex<NowPlaying>, colors: Mutex<Palette>)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.WaylandHost, Win32, Glass, Shell, Unix } {
+    let layered = std.os.linux() && choose_layer()
     let runner = ui.app.Runner.open<Win, Msg>()
     defer runner.close()
     let fonts = ui.app.FontSet.new()
-    fonts.add(ICON_FACE, "Segoe MDL2 Assets")
-    fonts.add(TEXT_FACE, std.path.join(assets, "inter\\Inter-Medium.ttf"))
-    fonts.add(BOLD_FACE, std.path.join(assets, "inter\\Inter-SemiBold.ttf"))
+    // The bundled icons have the same codes as the ones that come with Windows.
+    fonts.add(ICON_FACE, if std.os.windows() { "Segoe MDL2 Assets" } else { std.path.join(assets, "icons/Icons.otf") })
+    fonts.add(TEXT_FACE, std.path.join(assets, "inter/Inter-Medium.ttf"))
+    fonts.add(BOLD_FACE, std.path.join(assets, "inter/Inter-SemiBold.ttf"))
     runner.set_fonts(move fonts)
-    let saved = load_look(settings)
-    let s = State { look: saved }
+    let saved = load_settings(settings)
+    let s = State { look: saved.look, shortcut: saved.shortcut, asked: saved.asked, agent: saved.agent }
     // The look the window has been given, which starts out as the plain one.
     let applied: Look = .Adaptive
-    let drawn = Mutex.new(PILL)
-    let claude = load_icon(std.path.join(assets, "claude.png"))
+    let drawn = Mutex.new(Drawn {})
+    // Only a Linux desktop without layer-shell has to be asked for the right place.
+    let perch = Perch { settled: layered || std.os.windows() }
+    let player: Option<Player> = .None
+    let icons: Vec<Option<Vec<u8>>> = Vec.new()
+    for i in 0..AGENTS.len() { icons.push(load_icon(std.path.join(assets, "agents/${AGENTS[i].icon()}"))) }
     let seen: u64 = 0
+    let greeted = false
+    // Whether the question for a shortcut was waved away. It comes back at the next start.
+    let dismissed = false
+    let tray_icon = std.path.join(assets, "blotch.ico")
+    // The shortcut Windows has given the notch, and the window that had focus before picking one.
+    let registered: Option<Shortcut> = .None
+    let listening = false
+    let focused: u64 = 0
+    let deaf_until: i64 = 0
+    let tray = Tray {}
+    let asked = changed_at(toggle_file)
     loop {
         s.usage = usage.with { mut u => u }
         let matched = colors.with { mut c => c }
         s.colors = if s.look is .Glass { matched.glazed() } else { matched }
         s.now_ms = std.sys.Clock.wall().ns / 1_000_000
-        s.player = find_player()
-        follow_pointer(mut s)
+        if std.os.linux() && changed_at(toggle_file) != asked {
+            asked = changed_at(toggle_file)
+            s.toggled = true
+        }
+        // Keys still held from picking the shortcut are not a press of it.
+        if s.now_ms < deaf_until { s.toggled = false }
+        if s.toggled {
+            if !is_visible(s) { perch.unsettle() }
+            if !(s.picking is .No) { dismissed = true }
+            toggle(mut s)
+        }
+        if std.os.linux() {
+            s.player = player.clone()
+            s.crowded = !perch.settled
+            perch.follow()
+            set_open(mut s, s.drawn.hovered && perch.inside && !(s.wish is .Away))
+        } else {
+            s.player = find_player()
+            follow_pointer(mut s)
+        }
+        if !greeted && s.screen is .Some(_) && perch.settled {
+            greeted = true
+            s.greeting = greeting_for(local_hour(s.now_ms), (s.now_ms / 1000).to_u64())
+            s.greeted_ms = s.now_ms + GREET_MS
+        }
+        let tuck = should_tuck(s)
+        if tuck && !s.tucked { s.tucked_ms = s.now_ms }
+        // It first shows once its place on the screen is known.
+        s.tucked = tuck || !greeted
         if !runner.next(mut s, shell, { _w, s, mut v =>
             let size = draw(s, mut v)
             drawn.with { mut d => d = size }
         }, update) { break }
         s.drawn = drawn.with { mut d => d }
         if s.look != applied && apply_look(s.look) { applied = s.look }
-        if s.look != saved {
-            save_look(settings, s.look)
-            saved = s.look
+        let settled = Settings { look: s.look, shortcut: s.shortcut, asked: s.asked, agent: s.agent }
+        if settled != saved {
+            save_settings(settings, settled)
+            saved = settled
         }
         if s.command is .Some(command) {
             if s.player is .Some(p) { p.send(command) }
@@ -177,7 +259,9 @@ priv fn run_notch(assets: str, settings: str, usage: Mutex<Usage>, now: Mutex<No
         }
         let news: Option<NowPlaying> = now.with { mut n => if n.version == seen { .None } else { .Some(n.clone()) } }
         let _ = runner.with_window(.Notch) { mut w =>
-            if s.claude.is_none() && claude is .Some(pixels) { s.claude = upload(mut w, s.claude, pixels, PILL_COVER) }
+            for i in 0..icons.len() {
+                if s.icons[i].is_none() && icons[i] is .Some(pixels) { s.icons[i] = upload(mut w, s.icons[i], pixels, PILL_COVER) }
+            }
             if news is .Some(n) {
                 if n.song is .Some(song) && song.cover is .Some(cover) {
                     s.cover = upload(mut w, s.cover, cover.card, CARD_COVER)
@@ -189,34 +273,113 @@ priv fn run_notch(assets: str, settings: str, usage: Mutex<Usage>, now: Mutex<No
                     s.small_cover = ui.ImageId.none()
                 }
                 s.song = n.song.clone()
+                player = n.player.clone()
                 seen = n.version
             }
         }
+        if std.os.windows() {
+            // Once the greeting is over, a new user is asked for a shortcut.
+            if greeted && !s.asked && s.picking is .No && !is_greeting(s) && !dismissed { s.picking = .Asking }
+            if s.picking.is_listening() != listening {
+                listening = s.picking.is_listening()
+                if listening {
+                    // Takes the focus, so that the keys do not reach the app in front as well.
+                    focused = Shell.foreground()
+                    let _ = Shell.focus(own_window())
+                    // Presses from before do not count.
+                    let _ = pressed_shortcut()
+                    let _ = Win32.key_state(VK_ESCAPE)
+                } else {
+                    let _ = Shell.focus(focused)
+                }
+            }
+            let picked: Option<Shortcut> = .None
+            if listening {
+                let keys = pressed_shortcut()
+                if Win32.key_state(VK_ESCAPE) != 0 { s.picking = .No } else if keys.is_usable() { picked = .Some(keys) }
+            }
+            let _ = runner.with_window(.Notch) { mut w =>
+                if listening {
+                    // The old shortcut must not act while a new one is picked.
+                    if registered is .Some(_) { let _ = w.unregister_hotkey(TOGGLE_KEY) }
+                    registered = .None
+                    if picked is .Some(keys) {
+                        if register(mut w, keys) {
+                            registered = picked
+                            s.shortcut = picked
+                            s.asked = true
+                            s.picking = .No
+                            s.greeting = "${keys.to_text()} shows and hides me."
+                            s.greeted_ms = s.now_ms + CONFIRM_MS
+                            deaf_until = s.now_ms + RELEASE_MS
+                        } else {
+                            s.picking = .Taken(keys)
+                        }
+                    }
+                } else if s.shortcut is .Some(keys) && registered != s.shortcut && register(mut w, keys) {
+                    // Tried again every time until it works, as another program may hold the keys.
+                    registered = s.shortcut
+                }
+            }
+            tray.keep(own_window(), tray_icon, s.now_ms)
+            if s.menu {
+                s.menu = false
+                match tray.ask(s.shortcut) {
+                    .Toggle => { s.toggled = true }
+                    .Pick => { s.picking = .Listening }
+                    .Quit => break
+                    .Nothing => ()
+                }
+            }
+        }
         s.screen = screen_of(runner.window_handle(.Notch))
+        if std.os.linux() && !perch.settled { perch.settle() }
     }
+    if std.os.windows() { tray.remove() }
     let _ = Mutex.into_inner(move drawn)
+}
+
+/// The folder where programs keep their settings.
+priv fn config_folder() -> str needs { std.sys.Env } {
+    if std.os.windows() { return std.sys.Env.var_non_empty("APPDATA") ?? "" }
+    std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? std.path.join(std.sys.Env.var_non_empty("HOME") ?? "", ".config")
 }
 
 pub fn main() {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let paths = Paths.from_env()
+        // Linux desktops keep shortcuts to themselves, so there one runs `blotch --toggle`. That
+        // touches a file the notch watches.
+        let toggle_file = std.path.join(std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/tmp", "blotch-toggle")
+        let args = std.os.args()
+        if args.len() > 0 && args[0] == "--toggle" {
+            try { std.sys.Fs.write(toggle_file, std.bytes.of_str("toggle\n"))? } catch { _ => () }
+            return
+        }
+        let places = Places.from_env()
         let program = try { std.sys.Process.self_path()? } catch { _ => "" }
-        let assets = std.path.join(std.path.parent(program) ?? ".", "assets")
-        let app_data = std.sys.Env.var_non_empty("APPDATA") ?? ""
-        let settings = std.path.join(app_data, "blotch")
-        let wallpaper = std.path.join(app_data, "Microsoft\\Windows\\Themes\\TranscodedWallpaper")
-        let usage = Mutex.new(Usage {})
+        let assets = std.path.join(std.path.parent_in(path_style(), program) ?? ".", "assets")
+        let config = config_folder()
+        let settings = std.path.join(config, "blotch")
+        let place = Place { desktop: std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "", config: config.clone() }
+        if std.os.windows() { place.copy = std.path.join(config, "Microsoft\\Windows\\Themes\\TranscodedWallpaper") }
+        let usage = Mutex.new(NOTHING_KNOWN)
         let colors = Mutex.new(Palette.plain())
         let now = Mutex.new(NowPlaying {})
         let stop = std.sync.WaitFlag.new()
         scope {
-            let fetching = fork { keep_fetching(paths, usage, stop) }
+            let fetching = fork { provide { Sqlite } { keep_fetching(places, usage, stop) } }
             // Windows Runtime methods are called by address, which Blood counts as unsafe.
-            let listening = fork { provide { std.Unsafe } { provide { WinRt } { keep_listening(now, stop) } } }
-            let matching = fork { provide { Desktop } { keep_matching(wallpaper, colors, stop) } }
+            let listening = fork {
+                if std.os.linux() {
+                    keep_asking_spotify(now, stop)
+                } else {
+                    provide { std.Unsafe } { provide { WinRt } { keep_listening(now, stop) } }
+                }
+            }
+            let matching = fork { provide { Desktop } { keep_matching(place, colors, stop) } }
             // The blur is switched on through a method called by address.
             provide { std.Unsafe } {
-                provide { ui.WindowHost, Win32, Glass } { run_notch(assets, settings, usage, now, colors) }
+                provide { ui.WindowHost, ui.WaylandHost, Win32, Glass, Shell, Unix } { run_notch(assets, settings, toggle_file, usage, now, colors) }
             }
             stop.notify_all()
             std.tasks.Task.join_ok(move fetching)

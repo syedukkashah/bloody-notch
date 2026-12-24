@@ -1,0 +1,51 @@
+/// What the notch says when it starts, depending on the time of day.
+namespace blotch
+
+const MORNING: [str; 4] = [
+    "Good morning. Coffee first, code second.",
+    "Rise and compile.",
+    "Morning. Today's bugs are still asleep.",
+    "Good morning. Let's break something.",
+]
+const AFTERNOON: [str; 4] = [
+    "Good afternoon. Still compiling?",
+    "Afternoon. Half the day, twice the tabs.",
+    "Good afternoon. Have you had lunch?",
+    "Afternoon slump? Put a song on.",
+]
+const EVENING: [str; 4] = [
+    "Good evening. One last commit?",
+    "Evening. The day job is over.",
+    "Good evening. Side project time.",
+    "Evening. Push before you forget.",
+]
+const NIGHT: [str; 4] = [
+    "Up late? So are the bugs.",
+    "It's late. One more prompt, then bed.",
+    "Midnight oil, dark mode.",
+    "Nothing good is merged at this hour.",
+]
+
+/// A line for `hour` (0 to 23). `pick` chooses among the lines for that part of the day.
+fn greeting_for(hour: u64, pick: u64) -> str {
+    let i = pick % 4
+    if hour >= 5 && hour < 12 { return MORNING[i] }
+    if hour >= 12 && hour < 17 { return AFTERNOON[i] }
+    if hour >= 17 && hour < 22 { return EVENING[i] }
+    NIGHT[i]
+}
+
+/// The hour on the user's clock. `now_ms` is Unix time.
+fn local_hour(now_ms: i64) -> u64 needs { Win32, Unix } {
+    if std.os.windows() {
+        // Year, month, weekday, day, hour and three more.
+        let parts: [u16; 8] = [0; 8]
+        Win32.local_time(mut parts)
+        return parts[4].to_u64()
+    }
+    let seconds: [i64; 1] = [now_ms / 1000]
+    // A C `struct tm`: second, minute, hour and more, 56 bytes in all.
+    let parts: [i32; 14] = [0; 14]
+    let _ = Unix.local_time(seconds, mut parts)
+    parts[2].to_u64()
+}

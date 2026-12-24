@@ -1,101 +1,169 @@
-/// Fetches the signed-in account's usage from Anthropic.
+/// Asks each agent's own service or command for the limits of the account signed in here.
 ///
-/// Requests go through Windows' own `curl.exe`, because Blood's TLS is unaudited and this one
-/// carries a login token. The token travels over stdin, so it never shows in a process listing.
+/// Requests go through the system's `curl`, because Blood's TLS is unaudited and these carry a login
+/// token. The token travels over stdin, so it never shows in a process listing.
 namespace blotch
 
 /// Why the latest fetch produced no limits.
 @derive(Copy, Eq, Show)
 pub enum Problem {
-    /// No usable Claude Code login. Claude Code renews it the next time it runs.
+    /// The agent is not on this computer, nobody signed in, or the account has no limits.
+    Absent
+    /// The login has expired. The agent renews it the next time it runs.
     SignedOut
     /// The service could not be reached, or it refused or garbled the reply.
     Unavailable
 }
 
-const USAGE_URL: str = "https://api.anthropic.com/api/oauth/usage"
+/// What was last learned about one agent. `limits` survives a failed refresh.
+@derive(Copy, Eq, Show)
+struct Usage {
+    limits: Option<Limits> = .None
+    problem: Option<Problem> = .None
+}
 
-/// Whether `token` can sit inside a quoted curl config value without escaping it.
-priv fn is_plain_token(token: str) -> bool {
-    if token.len() == 0 { return false }
-    for i in 0..token.len() {
-        let c = token.byte(i)
-        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-            || c == '-' || c == '_' || c == '.' || c == '~' || c == '+' || c == '/' || c == '='
-        if !plain { return false }
+/// Whether the agent has been looked for yet.
+fn Usage.is_known(u: Usage) -> bool { u.limits is .Some(_) || u.problem is .Some(_) }
+
+/// Whether the agent is on this computer.
+fn Usage.is_found(u: Usage) -> bool { u.is_known() && u.problem != .Some(.Absent) }
+
+/// What is known after another fetch from `agent`.
+fn Usage.after(u: Usage, agent: Agent, fetched: Result<Limits, Problem>) -> Usage {
+    match fetched {
+        .Ok(limits) => if limits.is_empty() { Usage { problem: .Some(.Absent) } } else { Usage { limits: .Some(limits) } }
+        .Err(.Absent) => Usage { problem: .Some(.Absent) }
+        // Few Cursor accounts have Grok Bot, so a failure says nothing until it has shown limits once.
+        .Err(p) => Usage { limits: u.limits, problem: .Some(if agent is .GrokBot && u.limits is .None { .Absent } else { p }) }
     }
-    true
 }
 
-/// Reads the access token out of Claude Code's `.credentials.json`.
-fn access_token(credentials: [u8], now_ms: i64) -> str fails { Problem } {
-    let token = try {
-        let login = std.json.Cursor.new(credentials).field("claudeAiOauth")?
-        if login.i64_or("expiresAt", 0)? <= now_ms { fail Problem.SignedOut }
-        login.field("accessToken")?.as_str()?
-    } catch {
-        std.json.Bad { .. } => fail Problem.SignedOut
-        _ => ?
-    }
-    if !is_plain_token(token) { fail Problem.SignedOut }
-    token
+/// The curl config sent over stdin. `body` makes it a POST. The reply is followed by a three-digit status.
+fn curl_config(url: str, headers: [str], body: str) -> str {
+    let config = "silent\nproto = \"=https\"\nmax-time = 20\nwrite-out = \"%{http_code}\"\nurl = \"${url}\"\n"
+    for i in 0..headers.len() { config = "${config}header = \"${headers[i]}\"\n" }
+    if body.len() > 0 { config = "${config}header = \"Content-Type: application/json\"\ndata = \"${body}\"\n" }
+    config
 }
 
-/// The curl config sent over stdin. The reply body is followed by a three-digit status.
-fn curl_config(token: str) -> str {
-    "silent\nproto = \"=https\"\nmax-time = 20\nwrite-out = \"%{http_code}\"\nheader = \"Authorization: Bearer ${token}\"\nheader = \"anthropic-beta: oauth-2025-04-20\"\nurl = \"${USAGE_URL}\"\n"
-}
-
-/// Splits curl's output into status and body, and decodes the body of a 200.
-fn read_reply(output: [u8]) -> Limits fails { Problem } {
+/// Splits curl's output into status and body, and reads the body of a 200.
+fn read_reply(agent: Agent, output: [u8]) -> Limits fails { Problem } {
     if output.len() < 3 { fail Problem.Unavailable }
     let split = output.len() - 3
     let status = output[split..output.len()]
     if status.eq("401") || status.eq("403") { fail Problem.SignedOut }
     if !status.eq("200") { fail Problem.Unavailable }
-    try { Limits.parse(output[0..split])? } catch { _ => fail Problem.Unavailable }
+    try { Limits.parse(agent, output[0..split])? } catch { _ => fail Problem.Unavailable }
 }
 
-/// The files a fetch needs. Read from the environment once, on the main thread, because Blood
-/// does not let worker threads touch the environment.
-pub struct Paths {
-    curl: str
-    credentials: str
+/// Sends the request in `config` to the service of `agent`.
+priv fn request(agent: Agent, places: Places, config: str) -> Limits
+    needs { std.sys.Process } fails { Problem } {
+    let output = try {
+        // `--disable` must come first: it keeps a personal .curlrc out of this request.
+        run(places.curl, ["--disable", "--config", "-"], config)?
+    } catch { _ => fail Problem.Unavailable }
+    read_reply(agent, output.view_of())?
 }
 
-pub fn Paths.from_env() -> Paths needs { std.sys.Env } {
-    let windows = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
-    let home = std.sys.Env.var_non_empty("USERPROFILE") ?? ""
-    let config = std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR") ?? "${home}\\.claude"
-    Paths { curl: "${windows}\\System32\\curl.exe", credentials: "${config}\\.credentials.json" }
+priv fn read_login(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    try { std.sys.Fs.read(path)? } catch { _ => fail Problem.Absent }
 }
 
-priv fn run_curl(curl: str, config: str) -> std.bytes.Bytes needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command(curl)
-    // `--disable` must come first: it keeps a personal .curlrc out of this request.
-    std.sys.arg(mut cmd, "--disable")
-    std.sys.arg(mut cmd, "--config")
-    std.sys.arg(mut cmd, "-")
-    let options = std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() }
-    let child = std.sys.spawn_io(cmd, options)?
-    let output = std.bytes.Bytes.new()
-    try {
-        let bytes = std.bytes.of_str(config)
-        child.write_all(bytes.view_of())?
-        child.close_stdin()
-        while child.read_stdout_some(mut output)? > 0 {}
-    } catch {
-        e => { std.sys.IoChild.abort(move child); fail e }
+/// The Cookie header that Cursor's website uses, made from the login of its app or its command.
+priv fn cursor_cookie(places: Places, now: i64) -> str needs { Sqlite, std.sys.Fs } fails { Problem } {
+    let login = try {
+        cursor_login(token_in_database(places.cursor), now)?
+    } catch { problem =>
+        try {
+            let file = read_login(places.cursor_agent)?
+            let token = try { std.json.Cursor.new(file.view_of()).field("accessToken")?.as_str()? } catch { _ => "" }
+            cursor_login(token, now)?
+        } catch { _ => fail problem }
     }
-    let _ = std.sys.IoChild.wait(move child)?
-    output
+    "Cookie: WorkosCursorSessionToken=${login.account}%3A%3A${login.token}"
 }
 
-/// Reads the login and asks Anthropic for the current limits. Blocks for up to 20 seconds.
-pub fn fetch_limits(paths: Paths) -> Limits
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Problem } {
-    let credentials = try { std.sys.Fs.read(paths.credentials)? } catch { _ => fail Problem.SignedOut }
-    let token = access_token(credentials.view_of(), std.sys.Clock.wall().ns / 1_000_000)?
-    let output = try { run_curl(paths.curl, curl_config(token))? } catch { _ => fail Problem.Unavailable }
-    read_reply(output.view_of())?
+/// Runs an agent's own command and returns what it prints.
+priv fn command_output(places: Places, program: str, args: [str]) -> std.sys.BytesOutput needs { std.sys.Process } fails { Problem } {
+    try { run_command(places, program, args)? } catch { _ => fail Problem.Unavailable }
+}
+
+priv fn succeeded(output: std.sys.BytesOutput) -> bool { output.status == std.sys.Exit.Code { code: 0 } }
+
+/// Whether version `text`, such as `1.5.22`, is at least `least`.
+fn is_version_at_least(text: str, least: [i64]) -> bool {
+    let parts = text.trim().split(".")
+    if parts.len() != least.len() { return false }
+    for i in 0..parts.len() {
+        let part = try { std.num.parse_i64(parts[i])? } catch { _ => return false }
+        if part != least[i] { return part > least[i] }
+    }
+    true
+}
+
+priv fn fetch_gemini(places: Places) -> Limits needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let .Some(agy) = places.find("agy") else { fail Problem.Absent }
+    // Older versions take `usage` for a question to the model, which costs quota.
+    let version = std.text.from_utf8_lossy(command_output(places, agy, ["--version"])?.stdout.view_of())
+    if !is_version_at_least(version, [1, 5, 22]) { fail Problem.Unavailable }
+    // Signed out, `usage` would open a browser to sign in.
+    if !succeeded(command_output(places, agy, ["login", "--status"])?) { fail Problem.Absent }
+    let output = command_output(places, agy, ["usage", "--json"])?
+    if !succeeded(output) { fail Problem.Unavailable }
+    try { Limits.parse(.Gemini, output.stdout.view_of())? } catch { _ => fail Problem.Unavailable }
+}
+
+/// Whether the command list in `help` has `usage`.
+fn knows_usage(help: str) -> bool {
+    let lines = help.lines()
+    for i in 0..lines.len() {
+        if lines[i].starts_with(" ") && lines[i].trim().starts_with("usage ") { return true }
+    }
+    false
+}
+
+priv fn fetch_muse(places: Places) -> Limits needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let .Some(muse) = places.find("muse") else { fail Problem.Absent }
+    // Older versions take `usage` for a question to the model, which costs quota.
+    if !knows_usage(std.text.from_utf8_lossy(command_output(places, muse, ["--help"])?.stdout.view_of())) { fail Problem.Unavailable }
+    let output = command_output(places, muse, ["usage", "--json"])?
+    if !succeeded(output) {
+        let signed_out = std.text.from_utf8_lossy(output.stderr.view_of()).contains("not logged in")
+        fail if signed_out { Problem.Absent } else { Problem.Unavailable }
+    }
+    try { Limits.parse(.Muse, output.stdout.view_of())? } catch { _ => fail Problem.Unavailable }
+}
+
+/// Looks for `agent` on this computer and asks for its current limits. Blocks for up to a minute.
+fn fetch_limits(agent: Agent, places: Places) -> Limits
+    needs { Sqlite, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let now_ms = std.sys.Clock.wall().ns / 1_000_000
+    match agent {
+        .Claude => {
+            let login = claude_login(read_login(places.claude)?.view_of(), now_ms)?
+            let headers = ["Authorization: Bearer ${login.token}", "anthropic-beta: oauth-2025-04-20"]
+            request(agent, places, curl_config("https://api.anthropic.com/api/oauth/usage", headers, ""))?
+        }
+        .Codex => {
+            let login = codex_login(read_login(places.codex)?.view_of())?
+            let headers = ["Authorization: Bearer ${login.token}", "ChatGPT-Account-Id: ${login.account}"]
+            request(agent, places, curl_config("https://chatgpt.com/backend-api/wham/usage", headers, ""))?
+        }
+        .Gemini => fetch_gemini(places)?
+        .Cursor => {
+            let headers = [cursor_cookie(places, now_ms / 1000)?]
+            request(agent, places, curl_config("https://cursor.com/api/usage-summary", headers, ""))?
+        }
+        .GrokBot => {
+            let headers = [cursor_cookie(places, now_ms / 1000)?, "Origin: https://cursor.com"]
+            request(agent, places, curl_config("https://cursor.com/api/dashboard/get-sand-usage-status", headers, "{}"))?
+        }
+        .Grok => {
+            let login = grok_login(read_login(places.grok)?.view_of())?
+            let headers = ["Authorization: Bearer ${login.token}", "x-xai-token-auth: xai-grok-cli", "Accept: application/json"]
+            request(agent, places, curl_config("https://cli-chat-proxy.grok.com/v1/billing?format=credits", headers, ""))?
+        }
+        .Muse => fetch_muse(places)?
+    }
 }

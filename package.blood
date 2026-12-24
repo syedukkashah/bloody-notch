@@ -8,17 +8,30 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "image", source: .Blood }
     ]
-    // The Windows calls in win32.blood, song.blood, theme.blood and glass.blood.
     ffi: Ffi {
         symbols: [
+            // Windows: win32.blood, song.blood, theme.blood, glass.blood and tray.blood.
             "FindWindowExW", "GetWindowTextW", "GetWindowThreadProcessId", "PostMessageW",
             "OpenProcess", "QueryFullProcessImageNameW", "CloseHandle", "GetCursorPos",
             "RoInitialize", "RoGetActivationFactory", "WindowsCreateString", "WindowsDeleteString",
             "WindowsGetStringRawBuffer", "CreateStreamOverRandomAccessStream", "memcpy", "@indirect",
             "SystemParametersInfoW", "GetSysColor", "GetAsyncKeyState", "WindowFromPoint",
             "GetAncestor", "GetClassNameW", "GetCurrentProcessId", "GetModuleHandleW", "GetProcAddress",
-            "LocalAlloc", "LocalFree", "RtlMoveMemory", "DwmSetWindowAttribute",
+            "GetLocalTime", "LocalAlloc", "LocalFree", "RtlMoveMemory", "DwmSetWindowAttribute",
+            "CreateWindowExW", "DestroyWindow", "SetWindowLongPtrW", "blotch_tray_message", "DefWindowProcW",
+            "GetWindow", "Shell_NotifyIconW", "LoadImageW", "DestroyIcon", "GetSystemMetrics",
+            "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu", "GetForegroundWindow",
+            "SetForegroundWindow",
+            // Cursor's login, on both systems: logins.blood.
+            "sqlite3_*",
+            // Linux: linux.blood.
+            "getpid", "localtime_r", "unsetenv", "free", "blood_linux_stage_layer", "xcb_*",
         ]
-        windows: Link { libs: ["runtimeobject", "shcore"] }
+        // Blood's window library needs these as well. It cannot name them itself, see build.sh.
+        linux: Link {
+            libs: ["wayland-client", "xkbcommon", "xcb", "xcb-randr", "wgpu_native", "harfbuzz", "fontconfig", "freetype", "dbus-1", "sqlite3", "m"]
+            ld_flags: ["-L/usr/local/lib"]
+        }
+        windows: Link { libs: ["runtimeobject", "shcore", "shell32", "winsqlite3"] }
     }
 }

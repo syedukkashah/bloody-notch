@@ -1,0 +1,91 @@
+/// The system-wide shortcut that shows and hides the notch on Windows, and how the user picks it.
+namespace blotch
+
+/// A key and what is held with it. `key` is a Windows virtual key code.
+@derive(Copy, Eq, Show)
+struct Shortcut {
+    ctrl: bool = false
+    alt: bool = false
+    shift: bool = false
+    win: bool = false
+    key: u32 = 0
+}
+
+/// How far the user is with picking one.
+@derive(Copy, Eq, Show)
+enum Picking {
+    No
+    /// The card asks whether they want to.
+    Asking
+    /// The next keys they press become the shortcut.
+    Listening
+    /// Another program has the keys they pressed. Still listening.
+    Taken(Shortcut)
+}
+
+fn Picking.is_listening(p: Picking) -> bool { p is .Listening || p is .Taken(_) }
+
+const VK_SHIFT: i32 = 0x10
+const VK_CONTROL: i32 = 0x11
+const VK_MENU: i32 = 0x12
+const VK_ESCAPE: i32 = 0x1B
+const VK_SPACE: u32 = 0x20
+const VK_LWIN: i32 = 0x5B
+const VK_RWIN: i32 = 0x5C
+const VK_F1: u32 = 0x70
+
+/// Name of a key that can be part of a shortcut: a letter, a digit, F1 to F12 or Space.
+priv fn key_name(key: u32) -> Option<str> {
+    if key == VK_SPACE { return .Some("Space") }
+    if key >= VK_F1 && key < VK_F1 + 12 { return .Some("F${key - VK_F1 + 1}") }
+    // Windows gives letters and digits their ASCII codes.
+    if (key >= 0x30 && key <= 0x39) || (key >= 0x41 && key <= 0x5A) {
+        let letter: [u8; 1] = [key.to_u8()]
+        return .Some(std.text.from_utf8_lossy(letter))
+    }
+    .None
+}
+
+/// Written like "Ctrl+Alt+N".
+fn Shortcut.to_text(s: Shortcut) -> str {
+    let held = "${if s.ctrl { "Ctrl+" } else { "" }}${if s.alt { "Alt+" } else { "" }}${if s.shift { "Shift+" } else { "" }}${if s.win { "Win+" } else { "" }}"
+    "${held}${key_name(s.key) ?? ""}"
+}
+
+fn Shortcut.parse(text: str) -> Option<Shortcut> {
+    let s = Shortcut {}
+    for part in text.split("+") {
+        let word = std.text.ascii_lower_str(std.text.trim(part))
+        if word == "ctrl" { s.ctrl = true }
+        else if word == "alt" { s.alt = true }
+        else if word == "shift" { s.shift = true }
+        else if word == "win" { s.win = true }
+        else {
+            for key in VK_SPACE..VK_F1 + 12 {
+                if key_name(key) is .Some(name) && std.text.ascii_lower_str(name) == word { s.key = key }
+            }
+            if s.key == 0 { return .None }
+        }
+    }
+    if s.is_usable() { .Some(s) } else { .None }
+}
+
+/// Whether it can be a shortcut. A bare key, with or without Shift, is for typing.
+fn Shortcut.is_usable(s: Shortcut) -> bool { s.key != 0 && (s.ctrl || s.alt || s.win) }
+
+/// Whether `key` is down or went down since the last look, so that quick taps count too.
+priv fn is_pressed(key: i32) -> bool needs { Win32 } { Win32.key_state(key) != 0 }
+
+/// The keys pressed since the last look.
+fn pressed_shortcut() -> Shortcut needs { Win32 } {
+    let left = is_pressed(VK_LWIN)
+    let right = is_pressed(VK_RWIN)
+    let s = Shortcut {
+        ctrl: is_pressed(VK_CONTROL), alt: is_pressed(VK_MENU), shift: is_pressed(VK_SHIFT), win: left || right
+    }
+    for key in VK_SPACE..VK_F1 + 12 {
+        // Looking at every key each time is what makes "since the last look" true.
+        if key_name(key) is .Some(_) && is_pressed(key.to_i32()) { s.key = key }
+    }
+    s
+}

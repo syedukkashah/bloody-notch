@@ -1,0 +1,100 @@
+/// Reads and controls Spotify on Linux through MPRIS, which media players there share.
+///
+/// MPRIS is a D-Bus interface. `busctl`, a part of systemd, does the talking and answers in JSON.
+namespace blotch
+
+const SPOTIFY_BUS: str = "org.mpris.MediaPlayer2.spotify"
+const PLAYER_OBJECT: str = "/org/mpris/MediaPlayer2"
+const PLAYER_INTERFACE: str = "org.mpris.MediaPlayer2.Player"
+const ASK_EVERY_NS: u64 = 1_000_000_000
+
+/// What Spotify says it is playing.
+@derive(Eq, Show)
+struct Track {
+    playing: bool
+    /// Empty while nothing is loaded.
+    title: str
+    artist: str
+    album: str
+    cover_url: str
+}
+
+/// The text called `key`, or the first of several. Empty when there is none.
+priv fn text_of(metadata: std.json.Cursor, key: str) -> str {
+    try {
+        let value = metadata.field(key)?.field("data")?
+        if value.kind()? is .Array { value.index(0)?.as_str()? } else { value.as_str()? }
+    } catch { _ => "" }
+}
+
+/// Reads the reply to `GetAll`, in which every value is wrapped as `{"type": ..., "data": ...}`.
+fn Track.parse(reply: [u8]) -> Track fails { std.json.Bad } {
+    let player = std.json.Cursor.new(reply).field("data")?.index(0)?
+    let metadata = player.field("Metadata")?.field("data")?
+    Track {
+        playing: player.field("PlaybackStatus")?.field("data")?.as_str()? == "Playing"
+        title: text_of(metadata, "xesam:title")
+        artist: text_of(metadata, "xesam:artist")
+        album: text_of(metadata, "xesam:album")
+        cover_url: text_of(metadata, "mpris:artUrl")
+    }
+}
+
+/// `None` when Spotify is not running.
+priv fn current_track() -> Option<Track> needs { std.sys.Process } {
+    let reply = ask("busctl", [
+        "--user", "--json=short", "--auto-start=no", "call", SPOTIFY_BUS, PLAYER_OBJECT,
+        "org.freedesktop.DBus.Properties", "GetAll", "s", PLAYER_INTERFACE,
+    ])
+    try { .Some(Track.parse(std.bytes.of_str(reply).view_of())?) } catch { _ => .None }
+}
+
+/// Downloads cover art. Only web addresses are followed, so a player cannot point at local files.
+priv fn download_cover(url: str) -> Option<Cover> needs { std.sys.Process } {
+    if !url.starts_with("https://") { return .None }
+    let picture = try {
+        run("curl", [
+            "--disable", "--silent", "--fail", "--proto", "=https", "--max-time", "5",
+            "--max-filesize", "8000000", "--url", url.clone(),
+        ], "")?
+    } catch { _ => return .None }
+    Cover.decode(picture.view_of())
+}
+
+/// Keeps `now` up to date until `stop` is set.
+fn keep_asking_spotify(now: Mutex<NowPlaying>, stop: std.sync.WaitFlag) needs { std.sys.Process } {
+    let seen: Option<Track> = .None
+    let cover: Option<Cover> = .None
+    let cover_url = ""
+    loop {
+        let track = current_track()
+        if track != seen {
+            let news = NowPlaying {}
+            if track is .Some(t) {
+                if t.cover_url != cover_url {
+                    cover = download_cover(t.cover_url)
+                    cover_url = t.cover_url.clone()
+                }
+                news.player = .Some(Player { window: 0, playing: t.playing })
+                if t.title.len() > 0 {
+                    news.song = .Some(Song { title: t.title.clone(), artist: t.artist.clone(), album: t.album.clone(), cover: cover.clone() })
+                }
+            }
+            now.with { mut n =>
+                news.version = n.version + 1
+                n = news.clone()
+            }
+            seen = move track
+        }
+        if stop.wait_timeout(ASK_EVERY_NS) { break }
+    }
+}
+
+fn command_spotify(command: Media) needs { std.sys.Process } {
+    let method = match command {
+        .Next => "Next"
+        .Previous => "Previous"
+        .PlayPause => "PlayPause"
+    }
+    let _ = ask("busctl", ["--user", "--auto-start=no", "call", SPOTIFY_BUS, PLAYER_OBJECT, PLAYER_INTERFACE, method])
+}

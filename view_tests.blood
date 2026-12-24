@@ -1,8 +1,41 @@
 namespace blotch
 
+/// Nothing known but `usage` for these agents.
+priv fn with_usage(agents: [Agent], usage: Usage) -> State {
+    let s = State {}
+    for i in 0..agents.len() { s.usage[agents[i].index()] = usage }
+    s
+}
+
 test "the status line names what to do" {
-    assert status_text(Usage {}) == "Loading Claude limits"
-    assert status_text(Usage { problem: .Some(.SignedOut) }) == "Open Claude Code to sign in"
+    assert status_text(.Claude, Usage { problem: .Some(.SignedOut) }) == "Open Claude Code to sign in"
+    assert status_text(.GrokBot, Usage { problem: .Some(.SignedOut) }) == "Open Cursor to sign in"
+    assert status_text(.Codex, Usage { problem: .Some(.Unavailable) }) == "Codex limits unavailable"
+    assert search_text(NOTHING_KNOWN) == "Looking for your agents"
+    assert search_text(with_usage(AGENTS, Usage { problem: .Some(.Absent) }).usage) == "No signed-in agents found"
+}
+
+test "the notch shows the agent the user picked, or the first one found" {
+    let found = Usage { limits: .Some(Limits { short: .Some(Limit { percent: 5.0 }) }) }
+    let s = with_usage([.Codex, .Muse], found)
+    assert shown_agent(State {}) is .None
+    assert shown_agent(s) == .Some(.Codex)
+    s.agent = .Muse
+    assert shown_agent(s) == .Some(.Muse)
+    s.agent = .Grok
+    assert shown_agent(s) == .Some(.Codex)
+}
+
+test "the card grows a row once there are agents to pick from" {
+    let found = Usage { problem: .Some(.Unavailable) }
+    let one = with_usage([.Codex], found)
+    one.tucked = false
+    one.open = true
+    assert shape(one) == CARD
+    let two = with_usage([.Codex, .Muse], found)
+    two.tucked = false
+    two.open = true
+    assert shape(two).h == CARD.h + TAB_ROW
 }
 
 test "long track names are cut with an ellipsis" {
@@ -11,22 +44,42 @@ test "long track names are cut with an ellipsis" {
     assert shorten("éééééé", 5) == "éééé…"
 }
 
-test "the shape follows the pointer and Spotify" {
+test "the shape follows the pointer, Spotify and the greeting" {
     let player = Player { window: 1, playing: false }
-    assert shape(State {}) == PILL
-    assert shape(State { open: true }) == CARD
-    assert shape(State { open: true, player: .Some(player) }) == CARD_WITH_PLAYER
+    assert shape(State {}).h == 0.0
+    assert shape(State { tucked: false }) == PILL
+    assert shape(State { tucked: false, now_ms: 1_000, greeted_ms: 2_000 }) == GREETING
+    assert shape(State { tucked: false, open: true }) == CARD
+    assert shape(State { tucked: false, open: true, player: .Some(player) }) == CARD_WITH_PLAYER
 }
 
 test "the window outlasts a closing card, then shrinks to the pill" {
     let closing = State { closed_ms: 1_000, now_ms: 1_000 + CLOSING_MS - 1 }
-    assert window_size(closing).h == CARD_WITH_PLAYER.h
-    assert window_size(State { closed_ms: 1_000, now_ms: 1_000 + CLOSING_MS }).h == PILL.h
+    assert window_size(closing).h == CARD_WITH_PLAYER.h + TAB_ROW
+    assert window_size(State { closed_ms: 1_000, now_ms: 1_000 + CLOSING_MS }).h == (if std.os.linux() { CARD_WITH_PLAYER.h + TAB_ROW } else { PILL.h })
 }
 
-test "a crowded notch hides unless its card is showing" {
-    assert is_visible(State {})
-    assert !is_visible(State { crowded: true, now_ms: 9_000 })
-    assert is_visible(State { crowded: true, now_ms: 9_000, open: true })
-    assert is_visible(State { crowded: true, now_ms: 9_000, closed_ms: 8_900 })
+test "the notch leaves for apps and when sent away, but not mid-sentence" {
+    assert !should_tuck(State {})
+    assert should_tuck(State { crowded: true })
+    assert should_tuck(State { wish: .Away })
+    assert !should_tuck(State { crowded: true, open: true })
+    assert !should_tuck(State { crowded: true, now_ms: 1_000, greeted_ms: 2_000 })
+}
+
+test "a leaving notch stays visible until its animation ends" {
+    assert is_visible(State { tucked: false, now_ms: 9_000 })
+    assert is_visible(State { tucked: true, tucked_ms: 8_900, now_ms: 9_000 })
+    assert !is_visible(State { tucked: true, tucked_ms: 8_000, now_ms: 9_000 })
+}
+
+test "each press of the shortcut turns the last one around" {
+    // Over the desktop: away, then back.
+    assert Wish.Auto.next(true, false) == Wish.Away
+    assert Wish.Away.next(false, false) == Wish.Auto
+    // Over an app: the card comes, then goes.
+    assert Wish.Auto.next(false, true) == Wish.Shown
+    assert Wish.Shown.next(true, true) == Wish.Auto
+    // Sent away on the desktop, then called from an app.
+    assert Wish.Away.next(false, true) == Wish.Shown
 }

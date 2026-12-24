@@ -1,0 +1,47 @@
+/// Runs the small system programs the notch relies on.
+namespace blotch
+
+/// How paths are written on this system. Blood's `std.path` functions assume Linux unless told.
+fn path_style() -> std.path.PathFlavor { if std.os.windows() { .Windows } else { .Posix } }
+
+/// Runs `program`, feeds it `input` and returns what it prints. Its errors are thrown away.
+fn run(program: str, args: [str], input: str) -> std.bytes.Bytes needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for i in 0..args.len() { std.sys.arg(mut cmd, args[i]) }
+    let options = std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(cmd, options)?
+    let output = std.bytes.Bytes.new()
+    try {
+        let bytes = std.bytes.of_str(input)
+        if input.len() > 0 { child.write_all(bytes.view_of())? }
+        child.close_stdin()
+        while child.read_stdout_some(mut output)? > 0 {}
+    } catch {
+        e => { std.sys.IoChild.abort(move child); fail e }
+    }
+    let _ = std.sys.IoChild.wait(move child)?
+    output
+}
+
+const COMMAND_TIMEOUT_NS: u64 = 20_000_000_000
+
+/// Runs an agent's own command with the environment in `places`. Stops it after 20 seconds.
+fn run_command(places: Places, program: str, args: [str]) -> std.sys.BytesOutput needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    if program.ends_with(".cmd") {
+        // Windows only runs these through its shell. No argument used here needs quotes.
+        let line = "\"${program}\""
+        for i in 0..args.len() { line = "${line} ${args[i]}" }
+        cmd = std.sys.Command.win_shell(places.shell, line)
+    } else {
+        for i in 0..args.len() { std.sys.arg(mut cmd, args[i]) }
+    }
+    cmd.env = .Some(places.env.clone())
+    cmd.timeout_ns = COMMAND_TIMEOUT_NS
+    std.sys.run_bytes(cmd, 1_000_000)?
+}
+
+/// Like `run` with no input, as text. Empty when the program is missing or fails.
+fn ask(program: str, args: [str]) -> str needs { std.sys.Process } {
+    try { run(program, args, "")?.to_str()? } catch { _ => "" }
+}

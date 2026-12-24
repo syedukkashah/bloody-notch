@@ -1,0 +1,49 @@
+# Builds and tests blotch for Linux. A tag such as v1.0.0 also publishes the download that
+# install.sh fetches.
+name: Linux
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install what build.sh needs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang-19 lld curl unzip pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libsqlite3-dev
+      - run: sh build.sh test
+      - run: sh build.sh
+      - name: Pack
+        run: |
+          mv dist blotch
+          tar -czf blotch-linux-x86_64.tar.gz blotch
+          sha256sum blotch-linux-x86_64.tar.gz > blotch-linux-x86_64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blotch-linux
+          path: blotch-linux-x86_64.tar.gz*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: blotch-linux
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes blotch-linux-x86_64.tar.gz blotch-linux-x86_64.tar.gz.sha256
+        env:
+          GH_TOKEN: ${{ github.token }}

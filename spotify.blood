@@ -1,6 +1,6 @@
-/// Controls the Spotify desktop app through its window, with no Spotify login.
+/// Controls the Spotify desktop app with no Spotify login. On Linux, `mpris.blood` does the work.
 ///
-/// Spotify titles its window `Artist - Track` while playing and `Spotify Premium` or similar
+/// On Windows it goes through Spotify's window. Spotify titles its window `Artist - Track` while playing and `Spotify Premium` or similar
 /// otherwise, and it obeys the same window message that keyboard media keys produce.
 namespace blotch
 
@@ -15,7 +15,7 @@ pub enum Media {
 /// What Spotify is doing, as far as its window tells.
 @derive(Eq, Show)
 pub struct Player {
-    /// Handle of Spotify's main window.
+    /// Handle of Spotify's main window, on Windows.
     window: u64
     playing: bool
 }
@@ -73,6 +73,7 @@ pub fn find_player() -> Option<Player> needs { Win32 } {
     }
 }
 
-pub fn Player.send(p: Player, command: Media) needs { Win32 } {
+pub fn Player.send(p: Player, command: Media) needs { Win32, std.sys.Process } {
+    if std.os.linux() { return command_spotify(command) }
     let _ = Win32.post_message(p.window, WM_APPCOMMAND, p.window, command.code() << 16)
 }

@@ -1,0 +1,130 @@
+/// Reads the logins that agents keep on this computer. They are only ever sent to the agent's own
+/// service, and never written anywhere.
+namespace blotch
+
+/// What a request needs to prove whose limits it asks for.
+@derive(Eq, Show)
+struct Login {
+    token: str
+    /// The account or user the token belongs to, for services that want to be told.
+    account: str = ""
+}
+
+/// Whether `text` can sit inside a quoted curl config value without escaping it.
+priv fn is_plain(text: str) -> bool {
+    if text.len() == 0 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '_' || c == '.' || c == '~' || c == '+' || c == '/' || c == '='
+        if !plain { return false }
+    }
+    true
+}
+
+/// Lets a login through if a request can carry it.
+priv fn checked(move login: Login) -> Login fails { Problem } {
+    if !is_plain(login.token) || (login.account.len() > 0 && !is_plain(login.account)) { fail Problem.Absent }
+    login
+}
+
+/// Reads Claude Code's `.credentials.json`.
+fn claude_login(file: [u8], now_ms: i64) -> Login fails { Problem } {
+    let token = try {
+        let login = std.json.Cursor.new(file).field("claudeAiOauth")?
+        if login.i64_or("expiresAt", 0)? <= now_ms { fail Problem.SignedOut }
+        login.field("accessToken")?.as_str()?
+    } catch {
+        std.json.Bad { .. } => fail Problem.Absent
+        _ => ?
+    }
+    checked(Login { token })?
+}
+
+/// Reads Codex's `auth.json`. A login with an API key has no limits.
+fn codex_login(file: [u8]) -> Login fails { Problem } {
+    let login = try {
+        let tokens = std.json.Cursor.new(file).field("tokens")?
+        Login { token: tokens.field("access_token")?.as_str()?, account: tokens.field("account_id")?.as_str()? }
+    } catch { _ => fail Problem.Absent }
+    checked(login)?
+}
+
+/// Reads the Grok command's `auth.json`, which holds a login for each place it signed in at.
+fn grok_login(file: [u8]) -> Login fails { Problem } {
+    let token = ""
+    try {
+        let logins = std.json.Cursor.new(file)
+        while logins.next_field()? is .Some(login) {
+            let place = std.bytes.Bytes.new()
+            place.push_bytes(login.key_raw)
+            let name = place.into_str_lossy()
+            // An account at x.ai beats an older login through grok.com.
+            let account = name.starts_with("https://auth.x.ai::")
+            if account || (token.len() == 0 && name.contains("/sign-in")) { token = login.value.str_or("key", "")? }
+        }
+    } catch { _ => fail Problem.Absent }
+    checked(Login { token })?
+}
+
+/// Reads whom a Cursor token belongs to and whether it still works at `now` (Unix seconds).
+fn cursor_login(token: str, now: i64) -> Login fails { Problem } {
+    // The middle of the token's three parts says so.
+    let parts = token.split(".")
+    if parts.len() != 3 { fail Problem.Absent }
+    let login = Login { token: token.clone() }
+    try {
+        let claims = std.enc.base64_decode_vec(std.bytes.of_str(parts[1]).view_of(), .UrlNoPad)?
+        let root = std.json.Cursor.new(claims.view_of())
+        if root.i64_or("exp", 0)? <= now { fail Problem.SignedOut }
+        let subject = root.field("sub")?.as_str()?.split("|")
+        login.account = subject[subject.len() - 1].clone()
+    } catch {
+        std.json.Bad { .. } => fail Problem.Absent
+        std.Malformed { .. } => fail Problem.Absent
+        _ => ?
+    }
+    checked(login)?
+}
+
+/// The database library that comes with Windows and with every Linux desktop. Its functions may be
+/// called from any thread.
+shareable extern service Sqlite {
+    fn open(@ptr path: [u8], mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2";
+    fn wait_for_lock(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout";
+    fn prepare(db: u64, @ptr sql: [u8], bytes: i32, mut query: u64, rest: u64) -> i32 = "sqlite3_prepare_v2";
+    fn step(query: u64) -> i32 = "sqlite3_step";
+    fn text(query: u64, column: i32) -> u64 = "sqlite3_column_text";
+    fn text_bytes(query: u64, column: i32) -> i32 = "sqlite3_column_bytes";
+    fn finish(query: u64) -> i32 = "sqlite3_finalize";
+    fn close(db: u64) -> i32 = "sqlite3_close";
+    fn copy_text(@ptr mut to: [u8], address: u64, bytes: u64) -> u64 = "memcpy";
+}
+
+const SQLITE_READ_ONLY: i32 = 1
+const SQLITE_ROW: i32 = 100
+const CURSOR_TOKEN: str = "SELECT value FROM ItemTable WHERE key = 'cursorAuth/accessToken'\0"
+
+/// The login token in the Cursor app's database, or nothing when there is none.
+fn token_in_database(path: str) -> str needs { Sqlite, std.sys.Fs } {
+    if !(try { std.sys.Fs.exists(path)? } catch { _ => false }) { return "" }
+    let db: u64 = 0
+    // Even a failed open leaves something to close.
+    defer { let _ = Sqlite.close(db) }
+    if Sqlite.open(std.bytes.of_str("${path}\0").view_of(), mut db, SQLITE_READ_ONLY, 0) != 0 { return "" }
+    let _ = Sqlite.wait_for_lock(db, 1000)
+    let query: u64 = 0
+    if Sqlite.prepare(db, std.bytes.of_str(CURSOR_TOKEN).view_of(), -1, mut query, 0) != 0 { return "" }
+    let token = ""
+    if Sqlite.step(query) == SQLITE_ROW {
+        let address = Sqlite.text(query, 0)
+        let length = Sqlite.text_bytes(query, 0)
+        if address != 0 && length > 0 {
+            let text = std.bytes.Bytes.zeroed(length.to_u64())
+            let _ = Sqlite.copy_text(mut text.slice_mut(0, length.to_u64()), address, length.to_u64())
+            token = text.into_str_lossy()
+        }
+    }
+    let _ = Sqlite.finish(query)
+    token
+}

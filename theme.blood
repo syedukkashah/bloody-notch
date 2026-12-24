@@ -94,25 +94,41 @@ fn Palette.matching(pixels: [u8]) -> Palette {
 /// The greys shown until the wallpaper has been read.
 fn Palette.plain() -> Palette { Palette.matching([]) }
 
+/// Where to look for the wallpaper. The main thread fills this in, because Blood does not let
+/// worker threads touch the environment.
+struct Place {
+    /// Where Windows keeps the current wallpaper as a JPEG or PNG, whatever the original was.
+    copy: str = ""
+    /// The Linux desktop's name, and the folder for settings there.
+    desktop: str = ""
+    config: str = ""
+}
+
 /// What tells one desktop background from the next.
 @derive(Eq)
 struct Backdrop {
-    /// Empty when the desktop is a plain colour.
+    /// Empty when the desktop is a plain colour, or on Linux when it does not say.
     path: str
     changed_ns: i64
     color: u32
 }
 
-/// `copy` is where Windows keeps the current wallpaper as a JPEG or PNG, whatever the original was.
-priv fn current_backdrop(copy: str) -> Backdrop needs { Desktop, std.sys.Fs } {
+priv fn changed_at(path: str) -> i64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.modified.ns } catch { _ => 0 }
+}
+
+priv fn current_backdrop(place: Place) -> Backdrop needs { Desktop, std.sys.Fs, std.sys.Process } {
+    if std.os.linux() {
+        let path = linux_picture(place.desktop, place.config)
+        return Backdrop { path, changed_ns: changed_at(path), color: 0 }
+    }
     let units: [u16; 260] = [0; 260]
     let _ = Desktop.parameter(SPI_GETDESKWALLPAPER, PATH_UNITS, mut units, 0)
     let length: u64 = 0
     while length < 260 && units[length] != 0 { length += 1 }
-    let changed_ns: i64 = try { std.sys.Fs.stat(copy)?.modified.ns } catch { _ => 0 }
     Backdrop {
         path: std.utf16.utf16_to_utf8_lossy(units[0..length])
-        changed_ns
+        changed_ns: changed_at(place.copy)
         color: Desktop.system_color(COLOR_DESKTOP)
     }
 }
@@ -133,15 +149,17 @@ priv fn palette_for(backdrop: Backdrop, copy: str) -> Option<Palette> needs { st
         let pixel: [u8; 4] = [(c & 255).to_u8(), ((c >> 8) & 255).to_u8(), ((c >> 16) & 255).to_u8(), 255]
         return .Some(Palette.matching(pixel))
     }
-    if read_picture(copy) is .Some(p) { .Some(p) } else { read_picture(backdrop.path) }
+    if copy.len() > 0 && read_picture(copy) is .Some(p) { return .Some(p) }
+    read_picture(backdrop.path)
 }
 
 /// Keeps `colors` matched to the desktop until `stop` is set.
-fn keep_matching(copy: str, colors: Mutex<Palette>, stop: std.sync.WaitFlag) needs { Desktop, std.sys.Fs } {
+fn keep_matching(place: Place, colors: Mutex<Palette>, stop: std.sync.WaitFlag)
+    needs { Desktop, std.sys.Fs, std.sys.Process } {
     let seen: Option<Backdrop> = .None
     loop {
-        let backdrop: Option<Backdrop> = .Some(current_backdrop(copy))
-        if backdrop != seen && backdrop is .Some(b) && palette_for(b, copy) is .Some(p) {
+        let backdrop: Option<Backdrop> = .Some(current_backdrop(place))
+        if backdrop != seen && backdrop is .Some(b) && palette_for(b, place.copy) is .Some(p) {
             colors.with { mut c => c = p }
             seen = backdrop
         }

@@ -1,0 +1,148 @@
+/// The AI agents whose limits the notch looks for, and where they live on this computer.
+namespace blotch
+
+@derive(Copy, Eq, Show)
+pub enum Agent {
+    Claude
+    Codex
+    /// Google's models, through Antigravity. The older Gemini command no longer serves personal accounts.
+    Gemini
+    Cursor
+    /// Part of a Cursor plan, with a limit of its own.
+    GrokBot
+    Grok
+    Muse
+}
+
+/// Every agent, in the order the notch shows them. `Agent.index` is the place in this list.
+const AGENTS: [Agent; 7] = [.Claude, .Codex, .Gemini, .Cursor, .GrokBot, .Grok, .Muse]
+
+fn Agent.index(a: Agent) -> u64 {
+    match a {
+        .Claude => 0
+        .Codex => 1
+        .Gemini => 2
+        .Cursor => 3
+        .GrokBot => 4
+        .Grok => 5
+        .Muse => 6
+    }
+}
+
+fn Agent.name(a: Agent) -> str {
+    match a {
+        .Claude => "Claude"
+        .Codex => "Codex"
+        .Gemini => "Gemini"
+        .Cursor => "Cursor"
+        .GrokBot => "Grok Bot"
+        .Grok => "Grok"
+        .Muse => "Muse"
+    }
+}
+
+/// The program that renews this agent's login when it runs.
+fn Agent.program(a: Agent) -> str {
+    match a {
+        .Claude => "Claude Code"
+        .Gemini => "Antigravity"
+        .GrokBot => "Cursor"
+        .Muse => "Muse Code"
+        _ => a.name()
+    }
+}
+
+/// The agent's icon in `assets/agents`. Grok Bot shares Grok's.
+fn Agent.icon(a: Agent) -> str {
+    match a {
+        .Claude => "claude.png"
+        .Codex => "codex.png"
+        .Gemini => "gemini.png"
+        .Cursor => "cursor.png"
+        .GrokBot => "grok.png"
+        .Grok => "grok.png"
+        .Muse => "muse.png"
+    }
+}
+
+/// The agent called `name`, or Claude when there is none.
+fn Agent.named(name: str) -> Agent {
+    for i in 0..AGENTS.len() {
+        if AGENTS[i].name() == name { return AGENTS[i] }
+    }
+    .Claude
+}
+
+/// Where to look for agents. Read from the environment once, on the main thread, because Blood
+/// does not let worker threads touch the environment.
+pub struct Places {
+    /// Files that hold a login, whether or not they exist.
+    claude: str
+    codex: str
+    grok: str
+    /// The Cursor app's database, and the login of its command line.
+    cursor: str
+    cursor_agent: str
+    /// Folders that may hold the `agy` and `muse` commands.
+    folders: Vec<str>
+    /// What those commands get as their environment.
+    env: Vec<str>
+    curl: str = "curl"
+    /// Windows' command interpreter, which runs `.cmd` files.
+    shell: str = ""
+}
+
+pub fn Places.from_env() -> Places needs { std.sys.Env } {
+    let windows = std.os.windows()
+    let home = std.sys.Env.var_non_empty(if windows { "USERPROFILE" } else { "HOME" }) ?? ""
+    let config = config_folder()
+    let claude = std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR") ?? std.path.join(home, ".claude")
+    let codex = std.sys.Env.var_non_empty("CODEX_HOME") ?? std.path.join(home, ".codex")
+    let grok = std.sys.Env.var_non_empty("GROK_HOME") ?? std.path.join(home, ".grok")
+    let folders: Vec<str> = Vec.new()
+    let path = (std.sys.Env.var_non_empty("PATH") ?? "").split(if windows { ";" } else { ":" })
+    for i in 0..path.len() { folders.push(path[i].clone()) }
+    // A desktop does not always start programs with the PATH that a terminal has.
+    folders.push(std.path.join(home, ".local/bin"))
+    if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(local) {
+        folders.push(std.path.join(local, "agy\\bin"))
+        folders.push(std.path.join(local, "Programs\\muse"))
+    }
+    let env: Vec<str> = Vec.new()
+    let vars = std.sys.Env.vars()
+    for i in 0..vars.len() { env.push("${vars[i].0}=${vars[i].1}") }
+    // Asking for limits must not start an update or a sign-in.
+    env.push("AGY_CLI_DISABLE_AUTO_UPDATE=true")
+    env.push("MUSE_NO_AUTO_UPDATE=1")
+    env.push("MUSE_LOGIN=0")
+    env.push("NO_COLOR=1")
+    let places = Places {
+        claude: std.path.join(claude, ".credentials.json")
+        codex: std.path.join(codex, "auth.json")
+        grok: std.path.join(grok, "auth.json")
+        cursor: std.path.join(config, "Cursor/User/globalStorage/state.vscdb")
+        cursor_agent: std.path.join(config, if windows { "Cursor/auth.json" } else { "cursor/auth.json" })
+        folders
+        env
+    }
+    if windows {
+        // With backslashes throughout: cmd.exe takes a slash in its own path for an option.
+        let system = "${std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"}\\System32"
+        places.curl = "${system}\\curl.exe"
+        places.shell = "${system}\\cmd.exe"
+    }
+    places
+}
+
+/// The full path of the command `name`, or `.None` when it is not installed.
+fn Places.find(p: Places, name: str) -> Option<str> needs { std.sys.Fs } {
+    let endings: [str] = if std.os.windows() { [".exe", ".cmd"] } else { [""] }
+    for i in 0..p.folders.len() {
+        if !std.path.is_abs_in(path_style(), p.folders[i]) { continue }
+        for j in 0..endings.len() {
+            let program = std.path.join(p.folders[i], "${name}${endings[j]}")
+            if (try { std.sys.Fs.exists(program)? } catch { _ => false }) { return .Some(program) }
+        }
+    }
+    .None
+}

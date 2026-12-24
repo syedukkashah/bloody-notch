@@ -1,41 +1,121 @@
 namespace blotch
 
-priv fn token_from(json: str, now_ms: i64) -> Result<str, Problem> {
+priv fn claude_from(json: str, now_ms: i64) -> Result<Login, Problem> {
     let bytes = std.bytes.of_str(json)
-    try { .Ok(access_token(bytes.view_of(), now_ms)?) } catch { p => .Err(p) }
+    try { .Ok(claude_login(bytes.view_of(), now_ms)?) } catch { p => .Err(p) }
 }
+
+priv fn codex_from(json: str) -> Result<Login, Problem> {
+    let bytes = std.bytes.of_str(json)
+    try { .Ok(codex_login(bytes.view_of())?) } catch { p => .Err(p) }
+}
+
+priv fn grok_from(json: str) -> Result<Login, Problem> {
+    let bytes = std.bytes.of_str(json)
+    try { .Ok(grok_login(bytes.view_of())?) } catch { p => .Err(p) }
+}
+
+priv fn cursor_from(token: str, now: i64) -> Result<Login, Problem> {
+    try { .Ok(cursor_login(token, now)?) } catch { p => .Err(p) }
+}
+
+/// A token with these claims, unsigned.
+priv fn token_with(claims: str) -> str { "e30.${std.enc.base64_str(std.bytes.of_str(claims).view_of(), .UrlNoPad)}.c2ln" }
 
 priv fn reply_from(output: str) -> Result<Limits, Problem> {
     let bytes = std.bytes.of_str(output)
-    try { .Ok(read_reply(bytes.view_of())?) } catch { p => .Err(p) }
+    try { .Ok(read_reply(.Claude, bytes.view_of())?) } catch { p => .Err(p) }
 }
 
-test "reads a live token" {
-    assert token_from("{\"claudeAiOauth\":{\"accessToken\":\"sk-ant_1\",\"expiresAt\":2000}}", 1000) == .Ok("sk-ant_1")
-}
-
-test "an expired, missing or unreadable login is signed out" {
-    assert token_from("{\"claudeAiOauth\":{\"accessToken\":\"t\",\"expiresAt\":1000}}", 1000) == .Err(.SignedOut)
-    assert token_from("{}", 1000) == .Err(.SignedOut)
-    assert token_from("nope", 1000) == .Err(.SignedOut)
+test "reads Claude's login while it lasts" {
+    let json = "{\"claudeAiOauth\":{\"accessToken\":\"sk-ant_1\",\"expiresAt\":2000}}"
+    assert claude_from(json, 1000) == .Ok(Login { token: "sk-ant_1" })
+    assert claude_from(json, 2000) == .Err(.SignedOut)
+    assert claude_from("{}", 1000) == .Err(.Absent)
+    assert claude_from("nope", 1000) == .Err(.Absent)
 }
 
 test "a token cannot add lines to the curl config" {
-    assert token_from("{\"claudeAiOauth\":{\"accessToken\":\"t\\\"\\nurl = x\",\"expiresAt\":2000}}", 1000) == .Err(.SignedOut)
+    assert claude_from("{\"claudeAiOauth\":{\"accessToken\":\"t\\\"\\nurl = x\",\"expiresAt\":2000}}", 1000) == .Err(.Absent)
 }
 
-test "the curl config names the token once" {
-    let config = curl_config("abc")
-    assert config.contains("header = \"Authorization: Bearer abc\"\n")
-    assert config.contains("write-out = \"%{http_code}\"\n")
+test "reads Codex's login, but not an API key" {
+    assert codex_from("{\"auth_mode\":\"chatgpt\",\"tokens\":{\"access_token\":\"a.b.c\",\"account_id\":\"1-2\"}}") == .Ok(Login { token: "a.b.c", account: "1-2" })
+    assert codex_from("{\"OPENAI_API_KEY\":\"sk-1\",\"tokens\":null}") == .Err(.Absent)
+}
+
+test "Grok's newer login beats an older one" {
+    assert grok_from("{\"https://auth.x.ai::1\":{\"key\":\"new\"},\"https://grok.com/sign-in\":{\"key\":\"old\"}}") == .Ok(Login { token: "new" })
+    assert grok_from("{\"https://grok.com/sign-in\":{\"key\":\"old\"}}") == .Ok(Login { token: "old" })
+    assert grok_from("{}") == .Err(.Absent)
+}
+
+test "a Cursor token says whose it is and how long it lasts" {
+    let token = token_with("{\"sub\":\"auth0|user_1\",\"exp\":2000}")
+    assert cursor_from(token, 1000) == .Ok(Login { token: token.clone(), account: "user_1" })
+    assert cursor_from(token, 2000) == .Err(.SignedOut)
+    assert cursor_from("", 1000) == .Err(.Absent)
+    assert cursor_from("cursor-safe-storage:v1:abc", 1000) == .Err(.Absent)
+    assert cursor_from(token_with("{\"sub\":\"a;b\",\"exp\":2000}"), 1000) == .Err(.Absent)
+}
+
+test "the curl config carries the headers, and a body only when there is one" {
+    let plain = curl_config("https://a.b/c", ["Authorization: Bearer abc"], "")
+    assert plain.contains("url = \"https://a.b/c\"\n")
+    assert plain.contains("header = \"Authorization: Bearer abc\"\n")
+    assert plain.contains("write-out = \"%{http_code}\"\n")
+    assert !plain.contains("data")
+    assert curl_config("https://a.b/c", [], "{}").contains("data = \"{}\"\n")
 }
 
 test "reply status decides the outcome" {
     assert reply_from("{\"five_hour\":{\"utilization\":5.0,\"resets_at\":null}}200")
-        == .Ok(Limits { session: .Some(Limit { percent: 5.0, resets_at: .None }), weekly: .None })
+        == .Ok(Limits { short: .Some(Limit { percent: 5.0, minutes: 300 }) })
     assert reply_from("{}401") == .Err(.SignedOut)
     assert reply_from("{}429") == .Err(.Unavailable)
     assert reply_from("<html>200") == .Err(.Unavailable)
     assert reply_from("000") == .Err(.Unavailable)
     assert reply_from("") == .Err(.Unavailable)
+}
+
+test "limits outlast a failed fetch, but not signing out for good" {
+    let limits = Limits { short: .Some(Limit { percent: 5.0 }) }
+    let known = Usage {}.after(.Codex, .Ok(limits))
+    assert known.is_found()
+    assert known.after(.Codex, .Err(.Unavailable)) == Usage { limits: .Some(limits), problem: .Some(.Unavailable) }
+    assert !known.after(.Codex, .Err(.Absent)).is_found()
+    // An account without limits has nothing to show.
+    assert !Usage {}.after(.Codex, .Ok(Limits {})).is_found()
+    assert Usage {}.after(.Codex, .Err(.SignedOut)).is_found()
+    assert !Usage {}.is_known()
+}
+
+test "Grok Bot stays out of sight until it has limits" {
+    assert !Usage {}.after(.GrokBot, .Err(.SignedOut)).is_found()
+    let known = Usage {}.after(.GrokBot, .Ok(Limits { short: .Some(Limit { percent: 5.0 }) }))
+    assert known.after(.GrokBot, .Err(.SignedOut)).is_found()
+}
+
+test "paths are read the way this system writes them" {
+    let program = if std.os.windows() { "C:\\Tools\\blotch.exe" } else { "/opt/blotch" }
+    assert std.path.is_abs_in(path_style(), program)
+    assert (std.path.parent_in(path_style(), program) ?? "") == (if std.os.windows() { "C:\\Tools" } else { "/opt" })
+    assert !std.path.is_abs_in(path_style(), "tools")
+}
+
+test "only commands that know `usage` are asked for it" {
+    assert is_version_at_least("1.5.22\n", [1, 5, 22])
+    assert is_version_at_least("2.0.0", [1, 5, 22])
+    assert !is_version_at_least("1.5.9", [1, 5, 22])
+    assert !is_version_at_least("agy 1.6", [1, 5, 22])
+    assert knows_usage("Commands:\n  login   Sign in\n  usage   Show usage\n")
+    assert !knows_usage("Usage: muse [COMMAND]\n\nCommands:\n  login   Sign in\n")
+}
+
+test "every agent has its own place and name" {
+    for i in 0..AGENTS.len() {
+        assert AGENTS[i].index() == i
+        assert Agent.named(AGENTS[i].name()) == AGENTS[i]
+    }
+    assert Agent.named("Banana") == Agent.Claude
 }
