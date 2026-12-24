@@ -1,0 +1,55 @@
+namespace notch
+
+const REPLY: str = "{\"five_hour\":{\"utilization\":25.0,\"resets_at\":\"2026-12-24T20:00:00+00:00\",\"locked_reason\":null},\"seven_day\":{\"utilization\":45.0,\"resets_at\":\"2026-12-28T11:00:00+00:00\"},\"seven_day_opus\":null}"
+
+priv fn parse(text: str) -> Limits fails { std.json.Bad, std.Malformed } {
+    let body = std.bytes.of_str(text)
+    Limits.parse(body.view_of())?
+}
+
+test "parses both windows" {
+    let limits = parse(REPLY)?
+    assert limits.session == .Some(Limit { percent: 25.0, resets_at: .Some(1_798_142_400) })
+    assert limits.weekly == .Some(Limit { percent: 45.0, resets_at: .Some(1_798_455_600) })
+}
+
+test "null or missing windows are absent" {
+    let limits = parse("{\"five_hour\":null}")?
+    assert limits.session is .None
+    assert limits.weekly is .None
+}
+
+test "a window that has not started has no reset time" {
+    let limits = parse("{\"five_hour\":{\"utilization\":0.0,\"resets_at\":null}}")?
+    assert limits.session == .Some(Limit { percent: 0.0, resets_at: .None })
+}
+
+test "percent is clamped to 100" {
+    let limits = parse("{\"five_hour\":{\"utilization\":104.0,\"resets_at\":null}}")?
+    assert limits.session == .Some(Limit { percent: 100.0, resets_at: .None })
+}
+
+test "a reply that is not JSON fails" {
+    let failed = false
+    try {
+        let _ = parse("<html>")?
+    } catch {
+        std.json.Bad { .. } => { failed = true }
+        std.Malformed { .. } => ()
+    }
+    assert failed
+}
+
+test "level thresholds" {
+    assert Limit { percent: 74.9, resets_at: .None }.level() == .Normal
+    assert Limit { percent: 75.0, resets_at: .None }.level() == .Warning
+    assert Limit { percent: 90.0, resets_at: .None }.level() == .Critical
+}
+
+test "countdown wording" {
+    assert countdown(100, 100) == "now"
+    assert countdown(130, 100) == "1m"
+    assert countdown(100 + 720, 100) == "12m"
+    assert countdown(100 + 7500, 100) == "2h 05m"
+    assert countdown(100 + 273_600, 100) == "3d 4h"
+}
