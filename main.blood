@@ -33,6 +33,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Tick => ()
         .Control(command) => { s.command = .Some(command) }
         .SwitchLook => { s.look = s.look.other() }
+        .ShowAgent(agent) => { s.agent = agent }
         .Toggle => { s.toggled = true }
         .OpenMenu => { s.menu = true }
         .Pick => { s.picking = .Listening }
@@ -150,17 +151,20 @@ priv fn set_open(mut s: State, open: bool) {
     s.open = open
 }
 
-/// Refreshes `usage` until `stop` is set.
-priv fn keep_fetching(places: Places, usage: Mutex<Usage>, stop: std.sync.WaitFlag)
+/// Looks for every agent and refreshes its place in `usage`, until `stop` is set.
+priv fn keep_fetching(places: Places, usage: Mutex<[Usage; 7]>, stop: std.sync.WaitFlag)
     needs { Sqlite, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     loop {
-        let fetched: Result<Limits, Problem> = try { .Ok(fetch_limits(.Claude, places)?) } catch { p => .Err(p) }
-        usage.with { mut u => u = u.after(.Claude, fetched) }
+        for i in 0..AGENTS.len() {
+            let fetched: Result<Limits, Problem> = try { .Ok(fetch_limits(AGENTS[i], places)?) } catch { p => .Err(p) }
+            usage.with { mut all => all[i] = all[i].after(AGENTS[i], fetched) }
+            if stop.is_set() { return }
+        }
         if stop.wait_timeout(FETCH_EVERY_NS) { break }
     }
 }
 
-/// Reads the Claude icon from the assets folder. `None` leaves the notch without it.
+/// Reads an agent's icon from the assets folder. `None` leaves the notch without it.
 priv fn load_icon(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     try { to_square(std.sys.Fs.read(path)?.view_of(), PILL_COVER) } catch { _ => .None }
 }
@@ -171,7 +175,7 @@ priv fn upload(mut w: ui.Window, old: ui.ImageId, pixels: Vec<u8>, side: u32) ->
 }
 
 /// Shows the notch until the user quits it.
-priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<Usage>, now: Mutex<NowPlaying>, colors: Mutex<Palette>)
+priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Usage; 7]>, now: Mutex<NowPlaying>, colors: Mutex<Palette>)
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.WaylandHost, Win32, Glass, Shell, Unix } {
     let layered = std.os.linux() && choose_layer()
     let runner = ui.app.Runner.open<Win, Msg>()
@@ -183,14 +187,15 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<Usa
     fonts.add(BOLD_FACE, std.path.join(assets, "inter/Inter-SemiBold.ttf"))
     runner.set_fonts(move fonts)
     let saved = load_settings(settings)
-    let s = State { look: saved.look, shortcut: saved.shortcut, asked: saved.asked }
+    let s = State { look: saved.look, shortcut: saved.shortcut, asked: saved.asked, agent: saved.agent }
     // The look the window has been given, which starts out as the plain one.
     let applied: Look = .Adaptive
     let drawn = Mutex.new(Drawn {})
     // Only a Linux desktop without layer-shell has to be asked for the right place.
     let perch = Perch { settled: layered || std.os.windows() }
     let player: Option<Player> = .None
-    let claude = load_icon(std.path.join(assets, "agents/claude.png"))
+    let icons: Vec<Option<Vec<u8>>> = Vec.new()
+    for i in 0..AGENTS.len() { icons.push(load_icon(std.path.join(assets, "agents/${AGENTS[i].icon()}"))) }
     let seen: u64 = 0
     let greeted = false
     // Whether the question for a shortcut was waved away. It comes back at the next start.
@@ -243,7 +248,7 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<Usa
         }, update) { break }
         s.drawn = drawn.with { mut d => d }
         if s.look != applied && apply_look(s.look) { applied = s.look }
-        let settled = Settings { look: s.look, shortcut: s.shortcut, asked: s.asked }
+        let settled = Settings { look: s.look, shortcut: s.shortcut, asked: s.asked, agent: s.agent }
         if settled != saved {
             save_settings(settings, settled)
             saved = settled
@@ -254,7 +259,9 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<Usa
         }
         let news: Option<NowPlaying> = now.with { mut n => if n.version == seen { .None } else { .Some(n.clone()) } }
         let _ = runner.with_window(.Notch) { mut w =>
-            if s.claude.is_none() && claude is .Some(pixels) { s.claude = upload(mut w, s.claude, pixels, PILL_COVER) }
+            for i in 0..icons.len() {
+                if s.icons[i].is_none() && icons[i] is .Some(pixels) { s.icons[i] = upload(mut w, s.icons[i], pixels, PILL_COVER) }
+            }
             if news is .Some(n) {
                 if n.song is .Some(song) && song.cover is .Some(cover) {
                     s.cover = upload(mut w, s.cover, cover.card, CARD_COVER)
@@ -355,7 +362,7 @@ pub fn main() {
         let settings = std.path.join(config, "blotch")
         let place = Place { desktop: std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "", config: config.clone() }
         if std.os.windows() { place.copy = std.path.join(config, "Microsoft\\Windows\\Themes\\TranscodedWallpaper") }
-        let usage = Mutex.new(Usage {})
+        let usage = Mutex.new(NOTHING_KNOWN)
         let colors = Mutex.new(Palette.plain())
         let now = Mutex.new(NowPlaying {})
         let stop = std.sync.WaitFlag.new()

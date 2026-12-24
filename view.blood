@@ -16,6 +16,12 @@ const LIMITS_WIDTH: f32 = 210.0
 const CARD: ui.app.Size = ui.app.Size { w: LIMITS_WIDTH + 2.0 * MARGIN, h: 134.0 }
 const CARD_WITH_PLAYER: ui.app.Size = ui.app.Size { w: PLAYER_WIDTH + GAP + LIMITS_WIDTH + 2.0 * MARGIN, h: 134.0 }
 
+/// How much taller the card is with a row of agents to pick from.
+const TAB_ROW: f32 = 35.0
+const TAB: f32 = 25.0
+/// Height of two limits.
+const BARS: f32 = 57.0
+
 /// How long the window waits before it shrinks or hides, so the animation is not cut off.
 const CLOSING_MS: i64 = 450
 // Font slots: Windows' icon font, and two weights of Inter from the assets folder.
@@ -38,7 +44,10 @@ priv fn leaf() -> ui.Color { ui.Color.from_rgb(0x1ED760, 1.0) }
 priv fn blaze() -> ui.Color { ui.Color.from_rgb(0xFF5A45, 1.0) }
 
 struct State {
-    usage: Usage = Usage {}
+    /// What is known about each agent, in the order of `AGENTS`.
+    usage: [Usage; 7] = NOTHING_KNOWN
+    /// The agent the user picked.
+    agent: Agent = .Claude
     look: Look = .Adaptive
     colors: Palette = Palette.plain()
     /// Wall clock in Unix milliseconds.
@@ -46,10 +55,10 @@ struct State {
     /// Spotify, while it is open.
     player: Option<Player> = .None
     song: Option<Song> = .None
-    /// The song's cover and the Claude icon on the graphics card, once uploaded.
+    /// The song's cover and the agents' icons on the graphics card, once uploaded.
     cover: ui.ImageId = ui.ImageId.none()
     small_cover: ui.ImageId = ui.ImageId.none()
-    claude: ui.ImageId = ui.ImageId.none()
+    icons: [ui.ImageId; 7] = [ui.ImageId.none(); 7]
     /// A button press the main loop has yet to pass to Spotify.
     command: Option<Media> = .None
     /// The display the notch is on. Known once the window is open.
@@ -79,6 +88,26 @@ struct State {
     crowded: bool = false
     /// When a pointer resting on the screen edge will open the card of a crowded notch.
     opens_at: Option<i64> = .None
+}
+
+const NOTHING_KNOWN: [Usage; 7] = [Usage {}; 7]
+
+/// How many agents are on this computer.
+fn agents_found(s: State) -> u64 {
+    let count: u64 = 0
+    for i in 0..AGENTS.len() {
+        if s.usage[i].is_found() { count = count + 1 }
+    }
+    count
+}
+
+/// The agent to show: the one the user picked, or else the first one found.
+fn shown_agent(s: State) -> Option<Agent> {
+    if s.usage[s.agent.index()].is_found() { return .Some(s.agent) }
+    for i in 0..AGENTS.len() {
+        if s.usage[i].is_found() { return .Some(AGENTS[i]) }
+    }
+    .None
 }
 
 /// Where the shortcut last sent the notch.
@@ -111,6 +140,7 @@ enum Msg {
     Tick
     Control(Media)
     SwitchLook
+    ShowAgent(Agent)
     Toggle
     OpenMenu
     /// Listen for a new shortcut, or stop asking for one.
@@ -127,10 +157,9 @@ fn shape(s: State) -> ui.app.Size {
         if is_greeting(s) { GREETING } else { PILL }
     } else if !(s.picking is .No) {
         PICKER
-    } else if s.player is .Some(_) {
-        CARD_WITH_PLAYER
     } else {
-        CARD
+        let card = if s.player is .Some(_) { CARD_WITH_PLAYER } else { CARD }
+        ui.app.Size.new(card.w, if agents_found(s) > 1 { card.h + TAB_ROW } else { card.h })
     }
 }
 
@@ -154,18 +183,22 @@ fn window_size(s: State) -> ui.app.Size {
     if is_frosted(s) { return ui.app.Size.new(s.drawn.size.w, s.drawn.size.h + LIFT) }
     // On Linux it never changes. There the pointer is only known relative to the window, and a window
     // that grows under a resting pointer would lose it. It lies below the apps, so it blocks none.
-    let body = if std.os.linux() || is_unfolded(s) { CARD_WITH_PLAYER } else if s.now_ms < s.greeted_ms + CLOSING_MS { GREETING } else { PILL }
+    let largest = ui.app.Size.new(CARD_WITH_PLAYER.w, CARD_WITH_PLAYER.h + TAB_ROW)
+    let body = if std.os.linux() || is_unfolded(s) { largest } else if s.now_ms < s.greeted_ms + CLOSING_MS { GREETING } else { PILL }
     ui.app.Size.new(body.w + 2.0 * EAR, body.h)
 }
 
-/// The line shown while there are no limits to show.
-fn status_text(usage: Usage) -> str {
-    match usage.problem {
-        .None => "Loading Claude limits"
-        .Some(.Absent) => "Open Claude Code to sign in"
-        .Some(.SignedOut) => "Open Claude Code to sign in"
-        .Some(.Unavailable) => "Claude limits unavailable"
+/// What stands in for limits that are not there.
+fn status_text(agent: Agent, usage: Usage) -> str {
+    if usage.problem == .Some(.SignedOut) { "Open ${agent.program()} to sign in" } else { "${agent.name()} limits unavailable" }
+}
+
+/// What the card says while it has no agent to show.
+fn search_text(usage: [Usage]) -> str {
+    for i in 0..usage.len() {
+        if !usage[i].is_known() { return "Looking for your agents" }
     }
+    "No signed-in agents found"
 }
 
 fn percent_text(limit: Limit) -> str { "${std.f64.round(limit.percent).to_i64()}%" }
@@ -227,15 +260,17 @@ priv fn draw_music(colors: Palette, mut v: ui.View<Msg>, playing: bool, now_ms: 
     }
 }
 
-/// A ring filled to `limit`.
-priv fn draw_ring(colors: Palette, mut v: ui.View<Msg>, limit: Limit) {
-    let used = limit.percent.to_f32() / 100.0
-    v.canvas("ring", ui.Size { w: 16.0, h: 16.0 }) { mut c, _ =>
-        let middle = ui.canvas.Pt.new(8.0, 8.0)
-        c.arc(middle, 6.5, 0.0, TAU, ui.canvas.StrokeStyle { width: 2.5, ..ui.canvas.StrokeStyle.plain(colors.bark) })
-        if used > 0.0 {
+/// A ring `side` points wide, filled to `limit`.
+priv fn draw_ring(colors: Palette, mut v: ui.View<Msg>, limit: Option<Limit>, side: f32) {
+    let l = limit ?? Limit { percent: 0.0 }
+    v.canvas("ring", ui.Size { w: side, h: side }) { mut c, _ =>
+        let middle = ui.canvas.Pt.new(side / 2.0, side / 2.0)
+        let radius = side / 2.0 - 1.5
+        c.arc(middle, radius, 0.0, TAU, ui.canvas.StrokeStyle { width: 2.5, ..ui.canvas.StrokeStyle.plain(colors.bark) })
+        if l.percent > 0.0 {
             let top = 0.0 - TAU / 4.0
-            c.arc(middle, 6.5, top, top + TAU * used, ui.canvas.StrokeStyle { width: 2.5, ..ui.canvas.StrokeStyle.plain(level_ink(colors, limit.level())) })
+            let ink = ui.canvas.StrokeStyle { width: 2.5, ..ui.canvas.StrokeStyle.plain(level_ink(colors, l.level())) }
+            c.arc(middle, radius, top, top + TAU * l.percent.to_f32() / 100.0, ink)
         }
     }
 }
@@ -245,21 +280,23 @@ priv fn draw_pill(s: State, mut v: ui.View<Msg>) {
     // Its own height, so a shape sliding away takes it along instead of squeezing it.
     v.row("pill", ui.Box { w: .Fill, h: .Fixed { pt: PILL.h }, align: .Center, gap: 7.0, style: inset }) { mut v =>
         let small = text_style(mut v, s.colors.haze, 11.0)
+        let agent = shown_agent(s) ?? s.agent
         if s.player is .Some(p) {
             draw_picture(mut v, "cover", s.small_cover, 20.0)
             draw_music(s.colors, mut v, p.playing, s.now_ms)
             v.space()
-            draw_picture(mut v, "claude", s.claude, 16.0)
+            draw_picture(mut v, "agent", s.icons[agent.index()], 16.0)
         } else {
-            draw_picture(mut v, "claude", s.claude, 18.0)
+            draw_picture(mut v, "agent", s.icons[agent.index()], 18.0)
             v.space()
         }
-        if s.usage.limits is .Some(limits) && limits.short is .Some(session) {
-            let ink = bold_style(mut v, level_ink(s.colors, session.level()), 11.0)
-            v.text("used", percent_text(session), ink)
-            draw_ring(s.colors, mut v, session)
+        let usage = s.usage[agent.index()]
+        if usage.limits is .Some(limits) && (if limits.short is .Some(_) { limits.short } else { limits.long }) is .Some(limit) {
+            let ink = bold_style(mut v, level_ink(s.colors, limit.level()), 11.0)
+            v.text("used", percent_text(limit), ink)
+            draw_ring(s.colors, mut v, .Some(limit), 16.0)
         } else {
-            v.text("used", if s.usage.problem is .None { "…" } else { "!" }, small)
+            v.text("used", if usage.is_known() { "!" } else { "…" }, small)
         }
     }
 }
@@ -267,7 +304,7 @@ priv fn draw_pill(s: State, mut v: ui.View<Msg>) {
 priv fn draw_greeting(s: State, mut v: ui.View<Msg>) {
     let inset = v.style(ui.Style { pad: ui.Insets.xy(16.0, 0.0) })
     v.row("greeting", ui.Box { w: .Fill, h: .Fixed { pt: GREETING.h }, align: .Center, justify: .Center, gap: 9.0, style: inset }) { mut v =>
-        draw_picture(mut v, "claude", s.claude, 18.0)
+        draw_picture(mut v, "agent", s.icons[(shown_agent(s) ?? s.agent).index()], 18.0)
         let ink = bold_style(mut v, s.colors.mist, 12.5)
         v.text("words", s.greeting, ink)
     }
@@ -340,17 +377,17 @@ priv fn draw_player(s: State, p: Player, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_limit(s: State, mut v: ui.View<Msg>, name: str, limit: Option<Limit>) {
+priv fn draw_limit(s: State, mut v: ui.View<Msg>, key: str, limit: Option<Limit>, stale: bool) {
     let .Some(l) = limit else { return }
     let label = text_style(mut v, s.colors.haze, 11.0)
     let number = bold_style(mut v, level_ink(s.colors, l.level()), 11.0)
     let track = v.style(ui.Style { bg: .Some(s.colors.bark), radius: 2.5, clip_children: true })
     let fill = v.style(ui.Style { bg: .Some(level_ink(s.colors, l.level())), radius: 2.5 })
     // Dim numbers that a failed refresh left behind.
-    let dim = v.style(ui.Style { opacity: if s.usage.problem is .None { 1.0 } else { 0.5 } })
-    v.col(name, ui.Box { w: .Fill, gap: 5.0, style: dim }) { mut v =>
+    let dim = v.style(ui.Style { opacity: if stale { 0.5 } else { 1.0 } })
+    v.col(key, ui.Box { w: .Fill, gap: 5.0, style: dim }) { mut v =>
         v.row("words", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-            v.text("name", name, label)
+            v.text("name", window_name(l.minutes), label)
             if l.resets_at is .Some(at) { v.text("reset", "resets in ${countdown(at, s.now_ms / 1000)}", label) }
             v.space()
             v.text("used", percent_text(l), number)
@@ -361,23 +398,60 @@ priv fn draw_limit(s: State, mut v: ui.View<Msg>, name: str, limit: Option<Limit
     }
 }
 
+/// An agent's icon inside a ring filled to its tightest limit. A click shows the agent.
+priv fn draw_tab(s: State, mut v: ui.View<Msg>, agent: Agent, shown: bool) {
+    let usage = s.usage[agent.index()]
+    let side = ui.Sizing.Fixed { pt: TAB }
+    let dim = v.style(ui.Style { opacity: if shown { 1.0 } else { 0.55 } })
+    v.stack(agent.name(), ui.Box { w: side, h: side, style: dim }) { mut v =>
+        v.on_click(.ShowAgent(agent))
+        v.describe(0, agent.name())
+        draw_ring(s.colors, mut v, if usage.limits is .Some(limits) { limits.tightest() } else { .None }, TAB)
+        v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            draw_picture(mut v, "icon", s.icons[agent.index()], 13.0)
+        }
+    }
+}
+
 priv fn draw_limits(s: State, mut v: ui.View<Msg>) {
-    v.col("claude", ui.Box { w: .Fixed { pt: LIMITS_WIDTH }, gap: 9.0 }) { mut v =>
+    v.col("limits", ui.Box { w: .Fixed { pt: LIMITS_WIDTH }, gap: 9.0 }) { mut v =>
+        let agent = shown_agent(s)
         v.row("heading", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
             let title = bold_style(mut v, s.colors.mist, 16.0)
-            draw_picture(mut v, "icon", s.claude, 22.0)
-            v.text("title", "Claude", title)
+            if agent is .Some(a) {
+                draw_picture(mut v, "icon", s.icons[a.index()], 22.0)
+                v.text("title", a.name(), title)
+            } else {
+                v.text("title", "Limits", title)
+            }
             v.space()
             icon_button(s.colors, mut v, if s.look is .Glass { "Wallpaper colours" } else { "Glass" }, "\u{e771}", 22.0, 11.0, .SwitchLook)
             // The notch has no taskbar entry, so this is the way to quit it.
             icon_button(s.colors, mut v, "Quit", "\u{e711}", 22.0, 8.0, .Quit)
         }
-        if s.usage.limits is .Some(limits) {
-            draw_limit(s, mut v, "5 hour", limits.short)
-            draw_limit(s, mut v, "7 day", limits.long)
-        } else {
+        // One height for every agent keeps the row of agents still while they are clicked through.
+        let several = agents_found(s) > 1
+        let h = if several { ui.Sizing.Fixed { pt: BARS } } else { ui.Sizing.Hug }
+        v.col("bars", ui.Box { w: .Fill, h, justify: .Center, gap: 9.0 }) { mut v =>
             let muted = text_style(mut v, s.colors.haze, 12.0)
-            v.text("status", status_text(s.usage), muted)
+            if agent is .Some(a) {
+                let usage = s.usage[a.index()]
+                if usage.limits is .Some(limits) {
+                    draw_limit(s, mut v, "short", limits.short, usage.problem is .Some(_))
+                    draw_limit(s, mut v, "long", limits.long, usage.problem is .Some(_))
+                } else {
+                    v.text("status", status_text(a, usage), muted)
+                }
+            } else {
+                v.text("status", search_text(s.usage), muted)
+            }
+        }
+        if several {
+            v.row("agents", ui.Box { w: .Fill, align: .Center, gap: 5.0 }) { mut v =>
+                for i in 0..AGENTS.len() {
+                    if s.usage[i].is_found() { draw_tab(s, mut v, AGENTS[i], agent == .Some(AGENTS[i])) }
+                }
+            }
         }
     }
 }

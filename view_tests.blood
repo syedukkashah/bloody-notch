@@ -1,8 +1,41 @@
 namespace blotch
 
+/// Nothing known but `usage` for these agents.
+priv fn with_usage(agents: [Agent], usage: Usage) -> State {
+    let s = State {}
+    for i in 0..agents.len() { s.usage[agents[i].index()] = usage }
+    s
+}
+
 test "the status line names what to do" {
-    assert status_text(Usage {}) == "Loading Claude limits"
-    assert status_text(Usage { problem: .Some(.SignedOut) }) == "Open Claude Code to sign in"
+    assert status_text(.Claude, Usage { problem: .Some(.SignedOut) }) == "Open Claude Code to sign in"
+    assert status_text(.GrokBot, Usage { problem: .Some(.SignedOut) }) == "Open Cursor to sign in"
+    assert status_text(.Codex, Usage { problem: .Some(.Unavailable) }) == "Codex limits unavailable"
+    assert search_text(NOTHING_KNOWN) == "Looking for your agents"
+    assert search_text(with_usage(AGENTS, Usage { problem: .Some(.Absent) }).usage) == "No signed-in agents found"
+}
+
+test "the notch shows the agent the user picked, or the first one found" {
+    let found = Usage { limits: .Some(Limits { short: .Some(Limit { percent: 5.0 }) }) }
+    let s = with_usage([.Codex, .Muse], found)
+    assert shown_agent(State {}) is .None
+    assert shown_agent(s) == .Some(.Codex)
+    s.agent = .Muse
+    assert shown_agent(s) == .Some(.Muse)
+    s.agent = .Grok
+    assert shown_agent(s) == .Some(.Codex)
+}
+
+test "the card grows a row once there are agents to pick from" {
+    let found = Usage { problem: .Some(.Unavailable) }
+    let one = with_usage([.Codex], found)
+    one.tucked = false
+    one.open = true
+    assert shape(one) == CARD
+    let two = with_usage([.Codex, .Muse], found)
+    two.tucked = false
+    two.open = true
+    assert shape(two).h == CARD.h + TAB_ROW
 }
 
 test "long track names are cut with an ellipsis" {
@@ -22,8 +55,8 @@ test "the shape follows the pointer, Spotify and the greeting" {
 
 test "the window outlasts a closing card, then shrinks to the pill" {
     let closing = State { closed_ms: 1_000, now_ms: 1_000 + CLOSING_MS - 1 }
-    assert window_size(closing).h == CARD_WITH_PLAYER.h
-    assert window_size(State { closed_ms: 1_000, now_ms: 1_000 + CLOSING_MS }).h == (if std.os.linux() { CARD_WITH_PLAYER.h } else { PILL.h })
+    assert window_size(closing).h == CARD_WITH_PLAYER.h + TAB_ROW
+    assert window_size(State { closed_ms: 1_000, now_ms: 1_000 + CLOSING_MS }).h == (if std.os.linux() { CARD_WITH_PLAYER.h + TAB_ROW } else { PILL.h })
 }
 
 test "the notch leaves for apps and when sent away, but not mid-sentence" {

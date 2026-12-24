@@ -9,6 +9,8 @@ struct Settings {
     shortcut: Option<Shortcut> = .None
     /// Whether the user has been asked for a shortcut, even if they did not want one.
     asked: bool = false
+    /// The agent whose limits the pill shows, if it is found.
+    agent: Agent = .Claude
 }
 
 /// Reads settings such as `{"look": "glass", "shortcut": "Ctrl+Alt+B"}`. Anything unclear gets its
@@ -21,14 +23,16 @@ fn Settings.parse(json: [u8]) -> Settings {
         s.shortcut = Shortcut.parse(text)
         s.asked = text.len() == 0 || s.shortcut is .Some(_)
     } catch { _ => () }
+    s.agent = Agent.named(try { std.json.Cursor.new(json).field("agent")?.as_str()? } catch { _ => "" })
     s
 }
 
 fn Settings.to_json(s: Settings) -> str {
     let look = if s.look is .Glass { "glass" } else { "adaptive" }
-    if !s.asked { return "{\"look\": \"${look}\"}\n" }
+    let start = "{\"look\": \"${look}\", \"agent\": \"${s.agent.name()}\""
+    if !s.asked { return "${start}}\n" }
     let shortcut = if s.shortcut is .Some(k) { k.to_text() } else { "" }
-    "{\"look\": \"${look}\", \"shortcut\": \"${shortcut}\"}\n"
+    "${start}, \"shortcut\": \"${shortcut}\"}\n"
 }
 
 /// Reads the settings kept in `folder`.
