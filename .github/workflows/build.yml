@@ -1,0 +1,84 @@
+# Builds and tests blotch for Linux and Windows. A tag such as v1.2.3 also publishes the downloads
+# that install.sh and install.ps1 fetch. Every installed blotch then updates itself to that version.
+name: Build
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install what build.sh needs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang-19 lld curl unzip pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libsqlite3-dev
+      - run: sh build.sh test
+      - run: sh build.sh
+      - name: Pack
+        run: |
+          mv dist blotch
+          cp install.sh blotch/
+          if [ "$GITHUB_REF_TYPE" = tag ]; then echo "$GITHUB_REF_NAME" > blotch/version.txt; fi
+          tar -czf blotch-linux-x86_64.tar.gz blotch
+          sha256sum blotch-linux-x86_64.tar.gz > blotch-linux-x86_64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blotch-linux
+          path: blotch-linux-x86_64.tar.gz*
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          curl.exe -fsSL -o "$env:RUNNER_TEMP\blood.zip" https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-windows-x86_64.zip
+          if ((Get-FileHash "$env:RUNNER_TEMP\blood.zip").Hash -ne '52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff') { throw 'Not the Blood that was expected.' }
+          Expand-Archive "$env:RUNNER_TEMP\blood.zip" "$env:RUNNER_TEMP\blood"
+          (Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1).DirectoryName >> $env:GITHUB_PATH
+      - run: powershell -ExecutionPolicy Bypass -File build.ps1
+      - run: blood test --engine native
+      - name: Pack
+        run: |
+          $null = New-Item -ItemType Directory blotch
+          Copy-Item blotch.exe, install.ps1, assets blotch -Recurse
+          # Not every PC has Microsoft's C++ runtime.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          Copy-Item (Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll" | Select-Object -Last 1) blotch
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { Set-Content blotch\version.txt $env:GITHUB_REF_NAME }
+          Compress-Archive blotch blotch-windows-x86_64.zip
+          "$((Get-FileHash blotch-windows-x86_64.zip).Hash.ToLower())  blotch-windows-x86_64.zip" | Set-Content blotch-windows-x86_64.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blotch-windows
+          path: blotch-windows-x86_64.zip*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      # Running blotches read version.txt to see whether there is a newer one.
+      - run: |
+          echo "$GITHUB_REF_NAME" > version.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes version.txt blotch-*
+        env:
+          GH_TOKEN: ${{ github.token }}

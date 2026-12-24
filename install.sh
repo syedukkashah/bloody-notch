@@ -4,6 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/syedukkashah/blotch/master/install.sh | sh
 #
 # Run from a clone, it builds blotch instead of downloading it. `install.sh --uninstall` removes it.
+# blotch itself runs `install.sh --update v1.2.3` when that version is released.
 set -eu
 
 release=https://github.com/syedukkashah/blotch/releases/latest/download
@@ -18,6 +19,12 @@ key_path=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/blotch
 fail() { echo "$1" >&2; exit 1; }
 
 stop() { pkill -x blotch 2>/dev/null || true; }
+
+update=
+if [ "${1:-}" = --update ]; then
+    update=${2:?}
+    release=https://github.com/syedukkashah/blotch/releases/download/$update
+fi
 
 if [ "${1:-}" = --uninstall ]; then
     stop
@@ -47,6 +54,25 @@ fi
 lacking=$(ldd "$work/blotch/blotch" 2>&1 | grep 'not found' || true)
 [ -z "$lacking" ] || fail "This system lacks something blotch needs (it is built on Ubuntu 24.04):
 $lacking"
+
+if [ -n "$update" ]; then
+    # Without this check, a wrongly packed release would be installed again and again.
+    [ "$(cat "$work/blotch/version.txt")" = "$update" ] || fail "The download is not $update."
+    # The new files are complete before they take the place of the old ones.
+    rm -rf "$home.new" "$home.old"
+    # blotch reads this when it starts, so that it does not try again and again if this fails.
+    echo "$update" > "$home/tried.txt"
+    cp -r "$work/blotch" "$home.new"
+    running=
+    if pgrep -x blotch >/dev/null; then running=yes; fi
+    stop
+    mv "$home" "$home.old"
+    mv "$home.new" "$home"
+    rm -rf "$home.old"
+    # Not when the user quit it in the meantime.
+    [ -z "$running" ] || nohup "$home/blotch" >/dev/null 2>&1 &
+    exit 0
+fi
 
 stop
 rm -rf "$home"
