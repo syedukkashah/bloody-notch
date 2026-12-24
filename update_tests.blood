@@ -1,0 +1,25 @@
+namespace blotch
+
+test "a later release is newer, whichever number grew" {
+    assert is_newer("v1.0.2", "v1.0.1")
+    assert is_newer("v1.0.10", "v1.0.9")
+    assert is_newer("v1.1.0", "v1.0.9")
+    assert is_newer("v2.0.0", "v1.9.9")
+}
+
+test "the same or an earlier release is not newer" {
+    assert !is_newer("v1.0.1", "v1.0.1")
+    assert !is_newer("v1.0.9", "v1.1.0")
+}
+
+test "only a plain version is taken from the network" {
+    assert parse_version("v1.2.3") is .Some(_)
+    assert parse_version("") is .None
+    assert parse_version("1.2.3") is .None
+    assert parse_version("v1.2") is .None
+    assert parse_version("v1..3") is .None
+    assert parse_version("v1.2.3 -Uninstall") is .None
+    assert parse_version("v1.2.3\"; calc") is .None
+    assert parse_version("v1.2.99999999999") is .None
+    assert parse_version("Not Found") is .None
+}

@@ -27,7 +27,24 @@ The shortcut and the agent in the pill are kept there as well, for example `"sho
 
 ## Install on Windows
 
-blotch runs on 64-bit Windows 10 and 11, on a processor with AVX2 (from about 2013 or later). There is no ready-made download for Windows yet, so it is built on your PC. The build tools take several gigabytes and are only needed for building.
+blotch runs on 64-bit Windows 10 and 11, on a processor with AVX2 (from about 2013 or later). In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/syedukkashah/blotch/master/install.ps1 | iex
+```
+
+This downloads the latest release into `%LOCALAPPDATA%\blotch`, starts it, and makes it start with Windows. It does not need an administrator. The first time it runs, blotch asks for a shortcut that shows and hides it.
+
+- **Update:** blotch does this by itself, see [Updates](#updates).
+- **Uninstall:** this keeps the settings in `%APPDATA%\blotch`.
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\blotch\install.ps1" -Uninstall
+  ```
+
+### Build it yourself
+
+The build tools take several gigabytes. A blotch you build does not update itself: quit it, then run `git pull` and `build.ps1` again.
 
 1. Install Git, LLVM and Microsoft's C++ build tools. In PowerShell:
 
@@ -53,18 +70,7 @@ blotch runs on 64-bit Windows 10 and 11, on a processor with AVX2 (from about 20
    .\blotch.exe
    ```
 
-4. To start blotch with Windows, run this in the same folder:
-
-   ```powershell
-   $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Startup'))\blotch.lnk")
-   $link.TargetPath = "$PWD\blotch.exe"
-   $link.Save()
-   ```
-
-The first time it runs, blotch asks for a shortcut that shows and hides it. Keep the folder where it is: `blotch.exe` needs the `assets` folder beside it.
-
-- **Update:** quit blotch from its icon in the notification area, then run `git pull` and `build.ps1` again, and start it.
-- **Uninstall:** quit blotch, run `Stop-Process -Name blotch` to end the part that waits for the shortcut, then delete the folder, `blotch.lnk` from the folder that `shell:startup` opens, and `%APPDATA%\blotch`, which holds the settings.
+Keep the folder where it is: `blotch.exe` needs the `assets` folder beside it.
 
 ## Install on Linux
 
@@ -78,7 +84,7 @@ This downloads the latest release into `~/.local/share/blotch`, starts it, and m
 
 - **Shortcut:** let the desktop run `~/.local/bin/blotch --toggle`. On GNOME the installer offers to set that up.
 - **Sway and Hyprland:** they do not start programs by themselves, so the installer prints the line to add to their settings.
-- **Update:** run the same command again.
+- **Update:** blotch does this by itself, see [Updates](#updates).
 - **Uninstall:** this keeps the settings in `~/.config/blotch`.
 
   ```sh
@@ -92,6 +98,10 @@ git clone https://github.com/syedukkashah/blotch && cd blotch && ./install.sh
 ```
 
 On KDE, Sway, Hyprland and other desktops with layer-shell, blotch is a panel between the wallpaper and the apps. On GNOME and on X11 it asks the window manager for the same place. There is no notification-area icon on Linux.
+
+## Updates
+
+An installed blotch asks GitHub for a newer release when it starts and every six hours. It downloads the release, compares its checksum, replaces itself and starts again, which takes a few seconds. Releases up to `v1.0.1` cannot do this yet, so run the install command once more to move on from them.
 
 ## Where the limits come from
 

@@ -367,7 +367,8 @@ pub fn main() {
         }
         let places = Places.from_env()
         let program = try { std.sys.Process.self_path()? } catch { _ => "" }
-        let assets = std.path.join(std.path.parent_in(path_style(), program) ?? ".", "assets")
+        let folder = std.path.parent_in(path_style(), program) ?? "."
+        let assets = std.path.join(folder, "assets")
         let config = config_folder()
         let settings = std.path.join(config, "blotch")
         if std.os.windows() {
@@ -383,7 +384,10 @@ pub fn main() {
         let colors = Mutex.new(Palette.plain())
         let now = Mutex.new(NowPlaying {})
         let stop = std.sync.WaitFlag.new()
+        let curl = places.curl.clone()
+        let system = std.path.parent_in(path_style(), places.shell) ?? ""
         scope {
+            let updating = fork { provide { Keys } { keep_updating(folder, system, curl, stop) } }
             let fetching = fork { provide { Sqlite } { keep_fetching(places, usage, stop) } }
             // Windows Runtime methods are called by address, which Blood counts as unsafe.
             let listening = fork {
@@ -402,6 +406,7 @@ pub fn main() {
                 }
             }
             stop.notify_all()
+            std.tasks.Task.join_ok(move updating)
             std.tasks.Task.join_ok(move fetching)
             std.tasks.Task.join_ok(move listening)
             std.tasks.Task.join_ok(move matching)

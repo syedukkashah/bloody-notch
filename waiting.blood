@@ -4,7 +4,8 @@
 /// shortcut, and ends once that is pressed or blotch is started some other way.
 namespace blotch
 
-extern service Keys {
+/// Windows allows these on any thread.
+shareable extern service Keys {
     fn hold(window: u64, id: i32, held: u32, key: u32) -> i32 = "RegisterHotKey";
     fn next_message(@ptr mut message: [u64], window: u64, first: u32, last: u32) -> i32 = "GetMessageW";
     fn pause(ms: u32) = "Sleep";
@@ -27,15 +28,18 @@ fn Shortcut.held_bits(s: Shortcut) -> u32 {
     bits
 }
 
-/// Starts another run of `program`, which outlives this one.
-priv fn start(program: str, arguments: str) needs { Keys } {
+const SW_HIDE: i32 = 0
+const SW_SHOW: i32 = 1
+
+/// Starts `program`, which outlives this one. `show` is how its window first appears.
+fn start(program: str, arguments: str, show: i32) needs { Keys } {
     let path = std.utf16.utf8_to_utf16("${program}\0")
     let rest = std.utf16.utf8_to_utf16("${arguments}\0")
-    let _ = Keys.open(0, 0, path.view_of(), rest.view_of(), 0, 1)
+    let _ = Keys.open(0, 0, path.view_of(), rest.view_of(), 0, show)
 }
 
 /// Leaves a run behind that waits for the shortcut.
-fn leave_waiting(program: str) needs { Keys } { start(program, "--wait") }
+fn leave_waiting(program: str) needs { Keys } { start(program, "--wait", SW_SHOW) }
 
 /// Ends the waiting runs, which would keep the shortcut from this one.
 fn dismiss_waiting() needs { Win32 } {
@@ -74,7 +78,7 @@ fn wait_for(shortcut: Shortcut, program: str) needs { Keys, Shell } {
         let kind = (message[1] & 0xFFFF_FFFF).to_u32()
         if kind == WM_DISMISS { return }
         if kind == WM_HOTKEY {
-            start(program, "")
+            start(program, "", SW_SHOW)
             return
         }
     }

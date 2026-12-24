@@ -1,0 +1,64 @@
+/// Keeps an installed blotch up to date with the latest release.
+///
+/// A release has its version in `version.txt` beside the program. One built from the source has no
+/// such file and is left alone. The installer that came with the program does the replacing: it
+/// checks the download, stops blotch, swaps the files and starts it again.
+namespace blotch
+
+const LATEST_VERSION: str = "https://github.com/syedukkashah/blotch/releases/latest/download/version.txt"
+const UPDATE_EVERY_NS: u64 = 21_600_000_000_000
+/// How soon to ask again when there was no answer, for example before the network is up.
+const UPDATE_RETRY_NS: u64 = 600_000_000_000
+
+/// Reads a version such as "v1.2.3". Anything else is refused, as the text goes on to a command line.
+fn parse_version(text: str) -> Option<[u32; 3]> {
+    if !text.starts_with("v") { return .None }
+    let parts = text.split(".")
+    if parts.len() != 3 { return .None }
+    let numbers: [u32; 3] = [0; 3]
+    for i in 0..3 {
+        let digits = std.bytes.of_str(if i == 0 { parts[0].strip_prefix("v") ?? "" } else { parts[i].clone() })
+        if digits.len() == 0 || digits.len() > 6 { return .None }
+        for j in 0..digits.len() {
+            if digits[j] < 0x30 || digits[j] > 0x39 { return .None }
+            numbers[i] = numbers[i] * 10 + (digits[j] - 0x30).to_u32()
+        }
+    }
+    .Some(numbers)
+}
+
+/// Whether version `latest` came after `current`.
+fn is_newer(latest: str, current: str) -> bool {
+    let .Some(a) = parse_version(latest) else { return false }
+    let .Some(b) = parse_version(current) else { return false }
+    for i in 0..3 {
+        if a[i] != b[i] { return a[i] > b[i] }
+    }
+    false
+}
+
+/// Runs the installer in `folder`, which outlives this program.
+priv fn install(folder: str, system: str, version: str) needs { Keys, std.sys.Process } {
+    if std.os.windows() {
+        let script = std.path.join(folder, "install.ps1")
+        start("${system}\\WindowsPowerShell\\v1.0\\powershell.exe",
+            "-NoProfile -ExecutionPolicy Bypass -File \"${script}\" -Update ${version}", SW_HIDE)
+    } else {
+        let _ = ask("sh", ["-c", "setsid sh \"$0\" --update \"$1\" >/dev/null 2>&1 </dev/null &", std.path.join(folder, "install.sh"), version.clone()])
+    }
+}
+
+/// Installs every new release into `folder`, where this program is, until `stop` is set. `system` is
+/// the folder of Windows' own programs.
+fn keep_updating(folder: str, system: str, curl: str, stop: std.sync.WaitFlag) needs { Keys, std.sys.Fs, std.sys.Process } {
+    let current = try { std.sys.Fs.read_text(std.path.join(folder, "version.txt"))?.trim() } catch { _ => return }
+    // An update that failed is not tried again at once, as every try starts blotch anew.
+    let tried = try { std.sys.Fs.read_text(std.path.join(folder, "tried.txt"))?.trim() } catch { _ => "" }
+    loop {
+        let latest = ask(curl, ["--disable", "--fail", "--silent", "--location", "--proto", "=https", "--max-time", "20", LATEST_VERSION]).trim()
+        if stop.is_set() { return }
+        if is_newer(latest, current) && latest != tried { install(folder, system, latest) }
+        if parse_version(latest) is .Some(_) { tried = "" }
+        if stop.wait_timeout(if parse_version(latest) is .Some(_) { UPDATE_EVERY_NS } else { UPDATE_RETRY_NS }) { return }
+    }
+}
