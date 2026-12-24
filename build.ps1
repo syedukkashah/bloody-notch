@@ -10,6 +10,11 @@ if (-not (Get-Command blood -ErrorAction SilentlyContinue)) {
 Set-Location $PSScriptRoot
 $exe = "$PSScriptRoot\blotch.exe"
 
+# After quitting, blotch waits for its shortcut. That run would keep the file from being replaced.
+Get-CimInstance Win32_Process -Filter "name = 'blotch.exe'" |
+    Where-Object { $_.ExecutablePath -eq $exe -and $_.CommandLine -like '*--wait*' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force; Wait-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+
 # Downloads the packages in package.lock, unless they are there already.
 & blood pkg fetch
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -8,6 +8,11 @@ test "a shortcut survives being written down" {
     assert Shortcut.parse("Alt+Space") == .Some(Shortcut { alt: true, key: VK_SPACE })
 }
 
+test "a waiting blotch asks Windows for the same keys" {
+    assert Shortcut { ctrl: true, shift: true, key: 0x4E }.held_bits() == 0x4006
+    assert Shortcut { alt: true, win: true, key: VK_SPACE }.held_bits() == 0x4009
+}
+
 test "keys meant for typing are no shortcut" {
     assert Shortcut.parse("B") is .None
     assert Shortcut.parse("Shift+B") is .None

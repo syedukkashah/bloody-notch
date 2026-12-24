@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds blotch for Linux (x86-64) into dist/. Blood and the graphics library are downloaded into
-# .tools/ the first time; the system packages have to be there already, and are named if they are not.
+# .tools/ the first time, and missing system packages are installed.
 set -eu
 cd "$(dirname "$0")"
 
@@ -16,28 +16,78 @@ fetch() {
     echo "$3  $2" | sha256sum -c --quiet - || { rm -f "$2"; echo "$2 is not the file that was expected." >&2; exit 1; }
 }
 
-missing=
-for lib in wayland-client xkbcommon xcb xcb-randr harfbuzz fontconfig freetype2 dbus-1 sqlite3; do
-    pkg-config --exists "$lib" 2>/dev/null || missing="$missing $lib"
-done
+as_root=
+[ "$(id -u)" = 0 ] || as_root=sudo
+
 # Blood's window library uses #embed, which clang has had since version 19. Ubuntu 24.04 still calls
 # version 18 `clang`, so each one is tried rather than trusted by name.
 can_embed() {
     "$1" --version 2>/dev/null | grep -q clang || return 1
     printf '#ifndef __has_embed\n#error too old\n#endif\n' | "$1" -E -x c - >/dev/null 2>&1
 }
-clang=
-for name in "${CC:-}" clang clang-22 clang-21 clang-20 clang-19; do
-    if [ -n "$name" ] && can_embed "$name"; then clang=$(command -v "$name"); break; fi
-done
-[ -n "$clang" ] || missing="$missing clang-19-or-newer"
-for tool in curl unzip; do command -v $tool >/dev/null || missing="$missing $tool"; done
+find_clang() {
+    clang=
+    for name in "${CC:-}" clang clang-22 clang-21 clang-20 clang-19; do
+        if [ -n "$name" ] && can_embed "$name"; then clang=$(command -v "$name"); break; fi
+    done
+}
+
+have() {
+    case "$1" in
+        clang-19-or-newer) [ -n "$clang" ] ;;
+        curl | unzip | pkg-config) command -v "$1" ;;
+        *) pkg-config --exists "$1" ;;
+    esac >/dev/null 2>&1
+}
+
+install=
+if command -v apt-get >/dev/null; then install="apt-get install"
+elif command -v dnf >/dev/null; then install="dnf install"
+elif command -v pacman >/dev/null; then install="pacman -S --needed"
+fi
+
+# Lists what the system lacks in $missing, and the packages that have it in $packages. The columns
+# are what is looked for, then its package on Debian and Ubuntu, on Fedora, and on Arch.
+find_missing() {
+    missing= packages=
+    find_clang
+    while read -r need debian fedora arch; do
+        if have "$need"; then continue; fi
+        missing="$missing $need"
+        case "$install" in
+            apt-get*) packages="$packages $debian" ;;
+            dnf*) packages="$packages $fedora" ;;
+            pacman*) packages="$packages $arch" ;;
+        esac
+    done <<EOF
+clang-19-or-newer clang-19 clang clang
+curl curl curl curl
+unzip unzip unzip unzip
+pkg-config pkg-config pkgconf pkgconf
+wayland-client libwayland-dev wayland-devel wayland
+xkbcommon libxkbcommon-dev libxkbcommon-devel libxkbcommon
+xcb libxcb1-dev libxcb-devel libxcb
+xcb-randr libxcb-randr0-dev libxcb-devel libxcb
+harfbuzz libharfbuzz-dev harfbuzz-devel harfbuzz
+fontconfig libfontconfig-dev fontconfig-devel fontconfig
+freetype2 libfreetype-dev freetype-devel freetype2
+dbus-1 libdbus-1-dev dbus-devel dbus
+sqlite3 libsqlite3-dev sqlite-devel sqlite
+EOF
+}
+
+find_missing
 if [ -n "$missing" ]; then
     echo "Missing:$missing" >&2
-    echo "Debian and Ubuntu: sudo apt install clang-19 lld curl unzip pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libsqlite3-dev" >&2
-    echo "Fedora: sudo dnf install clang lld curl unzip pkgconf wayland-devel libxkbcommon-devel libxcb-devel harfbuzz-devel fontconfig-devel freetype-devel dbus-devel sqlite-devel" >&2
-    echo "Arch: sudo pacman -S --needed clang lld curl unzip pkgconf wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 dbus sqlite" >&2
-    exit 1
+    [ -n "$install" ] || { echo "Install these with their development files, then run this again." >&2; exit 1; }
+    # Without a terminal there is nobody to give a password or to agree.
+    [ -t 0 ] || { echo "Install with: ${as_root:+$as_root }$install$packages" >&2; exit 1; }
+    echo "Installing$packages, which may need your password."
+    # Old package lists name files that are gone. One broken source must not stop the others.
+    if [ "$install" = "apt-get install" ]; then $as_root apt-get update -qq || true; fi
+    $as_root $install $packages
+    find_missing
+    [ -z "$missing" ] || { echo "$(command -v pkg-config || echo pkg-config) still does not find:$missing" >&2; exit 1; }
 fi
 
 mkdir -p "$tools/blood" "$tools/wgpu"
@@ -49,11 +99,7 @@ fetch "https://github.com/gfx-rs/wgpu-native/releases/download/v$WGPU/wgpu-linux
 # Blood accepts the graphics library only from the system's own folders. A copy that is already
 # there is left alone.
 if [ ! -f /usr/local/include/webgpu/webgpu.h ] || ! ls /usr/local/lib/libwgpu_native.* >/dev/null 2>&1; then
-    as_root=
-    if [ "$(id -u)" != 0 ]; then
-        as_root=sudo
-        echo "Installing wgpu-native $WGPU into /usr/local, which needs your password."
-    fi
+    [ -z "$as_root" ] || echo "Installing wgpu-native $WGPU into /usr/local, which needs your password."
     header=$(find "$tools/wgpu" -name webgpu.h | head -n 1)
     $as_root install -Dm644 -t /usr/local/include/webgpu "$(dirname "$header")"/*.h
     # Only the static library, so that blotch carries it along.

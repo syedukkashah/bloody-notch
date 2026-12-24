@@ -10,7 +10,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            // Windows: win32.blood, song.blood, theme.blood, glass.blood and tray.blood.
+            // Windows: win32.blood, song.blood, theme.blood, glass.blood, tray.blood and waiting.blood.
             "FindWindowExW", "GetWindowTextW", "GetWindowThreadProcessId", "PostMessageW",
             "OpenProcess", "QueryFullProcessImageNameW", "CloseHandle", "GetCursorPos",
             "RoInitialize", "RoGetActivationFactory", "WindowsCreateString", "WindowsDeleteString",
@@ -21,7 +21,7 @@ Package {
             "CreateWindowExW", "DestroyWindow", "SetWindowLongPtrW", "blotch_tray_message", "DefWindowProcW",
             "GetWindow", "Shell_NotifyIconW", "LoadImageW", "DestroyIcon", "GetSystemMetrics",
             "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu", "GetForegroundWindow",
-            "SetForegroundWindow",
+            "SetForegroundWindow", "RegisterHotKey", "GetMessageW", "Sleep", "ShellExecuteW",
             // Cursor's login, on both systems: logins.blood.
             "sqlite3_*",
             // Linux: linux.blood.

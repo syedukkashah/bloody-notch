@@ -85,7 +85,7 @@ This downloads the latest release into `~/.local/share/blotch`, starts it, and m
   curl -fsSL https://raw.githubusercontent.com/syedukkashah/blotch/master/install.sh | sh -s -- --uninstall
   ```
 
-To build it yourself instead, clone it. The installer then builds blotch first, and names any packages that are missing. It asks for your password to put the graphics library into `/usr/local`:
+To build it yourself instead, clone it. The installer then builds blotch first. It installs any packages that are missing with `apt`, `dnf` or `pacman`, and puts the graphics library into `/usr/local`, so it asks for your password:
 
 ```sh
 git clone https://github.com/syedukkashah/blotch && cd blotch && ./install.sh
