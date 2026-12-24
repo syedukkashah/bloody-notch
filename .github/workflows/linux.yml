@@ -21,9 +21,9 @@ jobs:
       - name: Install what build.sh needs
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends clang-18 lld curl unzip pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libsqlite3-dev
-      - run: CC=clang-18 sh build.sh test
-      - run: CC=clang-18 sh build.sh
+          sudo apt-get install -y -qq --no-install-recommends clang-19 lld curl unzip pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libsqlite3-dev
+      - run: sh build.sh test
+      - run: sh build.sh
       - name: Pack
         run: |
           mv dist blotch

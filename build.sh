@@ -20,15 +20,21 @@ missing=
 for lib in wayland-client xkbcommon xcb xcb-randr harfbuzz fontconfig freetype2 dbus-1 sqlite3; do
     pkg-config --exists "$lib" 2>/dev/null || missing="$missing $lib"
 done
+# Blood's window library uses #embed, which clang has had since version 19. Ubuntu 24.04 still calls
+# version 18 `clang`, so each one is tried rather than trusted by name.
+can_embed() {
+    "$1" --version 2>/dev/null | grep -q clang || return 1
+    printf '#ifndef __has_embed\n#error too old\n#endif\n' | "$1" -E -x c - >/dev/null 2>&1
+}
 clang=
-for name in "${CC:-}" clang clang-21 clang-20 clang-19 clang-18 clang-17 clang-16; do
-    if [ -n "$name" ] && "$name" --version 2>/dev/null | grep -q clang; then clang=$(command -v "$name"); break; fi
+for name in "${CC:-}" clang clang-22 clang-21 clang-20 clang-19; do
+    if [ -n "$name" ] && can_embed "$name"; then clang=$(command -v "$name"); break; fi
 done
-[ -n "$clang" ] || missing="$missing clang"
+[ -n "$clang" ] || missing="$missing clang-19-or-newer"
 for tool in curl unzip; do command -v $tool >/dev/null || missing="$missing $tool"; done
 if [ -n "$missing" ]; then
     echo "Missing:$missing" >&2
-    echo "Debian and Ubuntu: sudo apt install clang lld curl unzip pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libsqlite3-dev" >&2
+    echo "Debian and Ubuntu: sudo apt install clang-19 lld curl unzip pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libsqlite3-dev" >&2
     echo "Fedora: sudo dnf install clang lld curl unzip pkgconf wayland-devel libxkbcommon-devel libxcb-devel harfbuzz-devel fontconfig-devel freetype-devel dbus-devel sqlite-devel" >&2
     echo "Arch: sudo pacman -S --needed clang lld curl unzip pkgconf wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 dbus sqlite" >&2
     exit 1
