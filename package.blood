@@ -22,14 +22,16 @@ Package {
             "GetWindow", "Shell_NotifyIconW", "LoadImageW", "DestroyIcon", "GetSystemMetrics",
             "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu", "GetForegroundWindow",
             "SetForegroundWindow",
+            // Cursor's login, on both systems: logins.blood.
+            "sqlite3_*",
             // Linux: linux.blood.
             "getpid", "localtime_r", "unsetenv", "free", "blood_linux_stage_layer", "xcb_*",
         ]
         // Blood's window library needs these as well. It cannot name them itself, see build.sh.
         linux: Link {
-            libs: ["wayland-client", "xkbcommon", "xcb", "xcb-randr", "wgpu_native", "harfbuzz", "fontconfig", "freetype", "dbus-1", "m"]
+            libs: ["wayland-client", "xkbcommon", "xcb", "xcb-randr", "wgpu_native", "harfbuzz", "fontconfig", "freetype", "dbus-1", "sqlite3", "m"]
             ld_flags: ["-L/usr/local/lib"]
         }
-        windows: Link { libs: ["runtimeobject", "shcore", "shell32"] }
+        windows: Link { libs: ["runtimeobject", "shcore", "shell32", "winsqlite3"] }
     }
 }

@@ -37,13 +37,6 @@ priv fn ember() -> ui.Color { ui.Color.from_rgb(0xE58A4E, 1.0) }
 priv fn leaf() -> ui.Color { ui.Color.from_rgb(0x1ED760, 1.0) }
 priv fn blaze() -> ui.Color { ui.Color.from_rgb(0xFF5A45, 1.0) }
 
-/// What the fetching task last learned. `limits` survives a failed refresh.
-@derive(Copy)
-struct Usage {
-    limits: Option<Limits> = .None
-    problem: Option<Problem> = .None
-}
-
 struct State {
     usage: Usage = Usage {}
     look: Look = .Adaptive
@@ -169,6 +162,7 @@ fn window_size(s: State) -> ui.app.Size {
 fn status_text(usage: Usage) -> str {
     match usage.problem {
         .None => "Loading Claude limits"
+        .Some(.Absent) => "Open Claude Code to sign in"
         .Some(.SignedOut) => "Open Claude Code to sign in"
         .Some(.Unavailable) => "Claude limits unavailable"
     }

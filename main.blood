@@ -151,16 +151,11 @@ priv fn set_open(mut s: State, open: bool) {
 }
 
 /// Refreshes `usage` until `stop` is set.
-priv fn keep_fetching(paths: Paths, usage: Mutex<Usage>, stop: std.sync.WaitFlag)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+priv fn keep_fetching(places: Places, usage: Mutex<Usage>, stop: std.sync.WaitFlag)
+    needs { Sqlite, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     loop {
-        let result: Result<Limits, Problem> = try { .Ok(fetch_limits(paths)?) } catch { p => .Err(p) }
-        usage.with { mut u =>
-            match result {
-                .Ok(limits) => { u = Usage { limits: .Some(limits), problem: .None } }
-                .Err(p) => { u.problem = .Some(p) }
-            }
-        }
+        let fetched: Result<Limits, Problem> = try { .Ok(fetch_limits(.Claude, places)?) } catch { p => .Err(p) }
+        usage.with { mut u => u = u.after(.Claude, fetched) }
         if stop.wait_timeout(FETCH_EVERY_NS) { break }
     }
 }
@@ -353,7 +348,7 @@ pub fn main() {
             try { std.sys.Fs.write(toggle_file, std.bytes.of_str("toggle\n"))? } catch { _ => () }
             return
         }
-        let paths = Paths.from_env()
+        let places = Places.from_env()
         let program = try { std.sys.Process.self_path()? } catch { _ => "" }
         let assets = std.path.join(std.path.parent_in(path_style(), program) ?? ".", "assets")
         let config = config_folder()
@@ -365,7 +360,7 @@ pub fn main() {
         let now = Mutex.new(NowPlaying {})
         let stop = std.sync.WaitFlag.new()
         scope {
-            let fetching = fork { keep_fetching(paths, usage, stop) }
+            let fetching = fork { provide { Sqlite } { keep_fetching(places, usage, stop) } }
             // Windows Runtime methods are called by address, which Blood counts as unsafe.
             let listening = fork {
                 if std.os.linux() {

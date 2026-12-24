@@ -23,6 +23,24 @@ fn run(program: str, args: [str], input: str) -> std.bytes.Bytes needs { std.sys
     output
 }
 
+const COMMAND_TIMEOUT_NS: u64 = 20_000_000_000
+
+/// Runs an agent's own command with the environment in `places`. Stops it after 20 seconds.
+fn run_command(places: Places, program: str, args: [str]) -> std.sys.BytesOutput needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    if program.ends_with(".cmd") {
+        // Windows only runs these through its shell. No argument used here needs quotes.
+        let line = "\"${program}\""
+        for i in 0..args.len() { line = "${line} ${args[i]}" }
+        cmd = std.sys.Command.win_shell(places.shell, line)
+    } else {
+        for i in 0..args.len() { std.sys.arg(mut cmd, args[i]) }
+    }
+    cmd.env = .Some(places.env.clone())
+    cmd.timeout_ns = COMMAND_TIMEOUT_NS
+    std.sys.run_bytes(cmd, 1_000_000)?
+}
+
 /// Like `run` with no input, as text. Empty when the program is missing or fails.
 fn ask(program: str, args: [str]) -> str needs { std.sys.Process } {
     try { run(program, args, "")?.to_str()? } catch { _ => "" }

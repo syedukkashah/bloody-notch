@@ -17,7 +17,7 @@ fetch() {
 }
 
 missing=
-for lib in wayland-client xkbcommon xcb xcb-randr harfbuzz fontconfig freetype2 dbus-1; do
+for lib in wayland-client xkbcommon xcb xcb-randr harfbuzz fontconfig freetype2 dbus-1 sqlite3; do
     pkg-config --exists "$lib" 2>/dev/null || missing="$missing $lib"
 done
 clang=
@@ -28,9 +28,9 @@ done
 for tool in curl unzip; do command -v $tool >/dev/null || missing="$missing $tool"; done
 if [ -n "$missing" ]; then
     echo "Missing:$missing" >&2
-    echo "Debian and Ubuntu: sudo apt install clang lld curl unzip pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev" >&2
-    echo "Fedora: sudo dnf install clang lld curl unzip pkgconf wayland-devel libxkbcommon-devel libxcb-devel harfbuzz-devel fontconfig-devel freetype-devel dbus-devel" >&2
-    echo "Arch: sudo pacman -S --needed clang lld curl unzip pkgconf wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 dbus" >&2
+    echo "Debian and Ubuntu: sudo apt install clang lld curl unzip pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libsqlite3-dev" >&2
+    echo "Fedora: sudo dnf install clang lld curl unzip pkgconf wayland-devel libxkbcommon-devel libxcb-devel harfbuzz-devel fontconfig-devel freetype-devel dbus-devel sqlite-devel" >&2
+    echo "Arch: sudo pacman -S --needed clang lld curl unzip pkgconf wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 dbus sqlite" >&2
     exit 1
 fi
 
