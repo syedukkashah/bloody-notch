@@ -83,3 +83,12 @@ test "each press of the shortcut turns the last one around" {
     // Sent away on the desktop, then called from an app.
     assert Wish.Away.next(false, true) == Wish.Shown
 }
+
+test "the window stays glass until the colours are solid again" {
+    let fading = State { look: .Adaptive, drawn: Drawn { blend: 0.8 } }
+    assert window_look(fading) == Look.Glass
+    assert glaze(0.8) > 0.0
+    assert window_look(State { look: .Glass, drawn: Drawn { blend: 0.2 } }) == Look.Adaptive
+    assert glaze(0.5) == 0.0
+    assert glaze(1.0) == 1.0
+}

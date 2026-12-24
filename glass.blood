@@ -16,8 +16,14 @@ enum Look {
 fn Look.other(l: Look) -> Look { if l is .Glass { .Adaptive } else { .Glass } }
 
 /// The palette for glass: the dark shades let the blur through and the ink stays solid.
-fn Palette.glazed(p: Palette) -> Palette {
-    Palette { night: p.night.with_alpha(0.5), bark: p.mist.with_alpha(0.2), haze: p.mist.with_alpha(0.75), ..p }
+/// `amount` runs from 0, the wallpaper colours, to 1, full glass.
+fn Palette.glazed(p: Palette, amount: f32) -> Palette {
+    Palette {
+        night: ui.Color.mix_srgb(p.night, p.night.with_alpha(0.5), amount)
+        bark: ui.Color.mix_srgb(p.bark, p.mist.with_alpha(0.2), amount)
+        haze: ui.Color.mix_srgb(p.haze, p.mist.with_alpha(0.75), amount)
+        ..p
+    }
 }
 
 extern service Glass {

@@ -190,7 +190,9 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
     let s = State { look: saved.look, shortcut: saved.shortcut, asked: saved.asked, agent: saved.agent }
     // The look the window has been given, which starts out as the plain one.
     let applied: Look = .Adaptive
-    let drawn = Mutex.new(Drawn {})
+    // A saved look shows at once rather than fading in.
+    s.drawn = Drawn { blend: if s.look is .Glass { 1.0 } else { 0.0 } }
+    let drawn = Mutex.new(s.drawn)
     // Only a Linux desktop without layer-shell has to be asked for the right place.
     let perch = Perch { settled: layered || std.os.windows() }
     let player: Option<Player> = .None
@@ -211,7 +213,7 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
     loop {
         s.usage = usage.with { mut u => u }
         let matched = colors.with { mut c => c }
-        s.colors = if s.look is .Glass { matched.glazed() } else { matched }
+        s.colors = matched.glazed(glaze(s.drawn.blend))
         s.now_ms = std.sys.Clock.wall().ns / 1_000_000
         if std.os.linux() && changed_at(toggle_file) != asked {
             asked = changed_at(toggle_file)
@@ -247,7 +249,8 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
             drawn.with { mut d => d = size }
         }, update) { break }
         s.drawn = drawn.with { mut d => d }
-        if s.look != applied && apply_look(s.look) { applied = s.look }
+        let look = window_look(s)
+        if look != applied && apply_look(look) { applied = look }
         let settled = Settings { look: s.look, shortcut: s.shortcut, asked: s.asked, agent: s.agent }
         if settled != saved {
             save_settings(settings, settled)

@@ -32,6 +32,11 @@ const BOLD_FACE: u8 = ui.FACE_USER + 2
 const LIFT: f32 = 12.0
 /// Windows rounds the corners of glass by this much.
 const GLASS_CORNER: f32 = 8.0
+/// How one look fades into the other.
+const LOOK_FADE: ui.motion.Token = ui.motion.Token {
+    enter: ui.motion.Spring { duration: 0.6, bounce: 0.0 }
+    exit: ui.motion.Spring { duration: 0.6, bounce: 0.0 }
+}
 // Numbers of the system-wide shortcuts: the one the user picked, and a right click on the tray icon.
 const TOGGLE_KEY: u32 = 1
 const MENU_KEY: u32 = 2
@@ -133,6 +138,8 @@ struct Drawn {
     size: ui.app.Size = PILL
     /// Whether the pointer was on the shape. Only Linux needs this: Windows tells where the pointer is.
     hovered: bool = false
+    /// How far the change from the wallpaper colours, 0, to glass, 1, has got.
+    blend: f32 = 0.0
 }
 
 @derive(Copy, Eq)
@@ -163,8 +170,21 @@ fn shape(s: State) -> ui.app.Size {
     }
 }
 
+// A change of look runs from 0, wallpaper colours, to 1, glass. The ears fade in the first half and
+// the colours turn see-through in the second. The blur can only be on or off, so it switches in
+// between, while the notch is still opaque and has no ears.
+
+/// How see-through the colours are, from 0 to 1.
+fn glaze(blend: f32) -> f32 { std.num.max<f32>(2.0 * blend - 1.0, 0.0) }
+
+/// How solid the ears are, from 0 to 1.
+priv fn ear_alpha(blend: f32) -> f32 { std.num.max<f32>(1.0 - 2.0 * blend, 0.0) }
+
+/// The look the window itself has, which trails the picked one while they fade.
+fn window_look(s: State) -> Look { if s.drawn.blend > 0.5 { .Glass } else { .Adaptive } }
+
 /// Whether Windows blurs what is behind the notch, which decides its size and corners.
-fn is_frosted(s: State) -> bool { std.os.windows() && s.look is .Glass }
+fn is_frosted(s: State) -> bool { std.os.windows() && window_look(s) is .Glass }
 
 /// Whether the card is showing or still shrinking.
 priv fn is_unfolded(s: State) -> bool { s.open || s.now_ms < s.closed_ms + CLOSING_MS }
@@ -238,11 +258,11 @@ priv fn draw_picture(mut v: ui.View<Msg>, key: str, picture: ui.ImageId, side: f
 
 /// One outward curve: a square of night with a quarter circle left out of its outer lower corner.
 /// `room` is the height of the shape. An ear is never taller, so it leaves with a notch sliding away.
-priv fn draw_ear(colors: Palette, mut v: ui.View<Msg>, key: str, cut_x: f32, room: f32) {
+priv fn draw_ear(night: ui.Color, mut v: ui.View<Msg>, key: str, cut_x: f32, room: f32) {
     let tall = std.f32.max(std.f32.min(EAR, room), 0.0)
     v.canvas(key, ui.Size { w: EAR, h: EAR }) { mut c, _ =>
         c.set_clip(ui.Rect.new(0.0, 0.0, EAR, tall))
-        let ink = ui.canvas.StrokeStyle { width: EAR * 0.5, ..ui.canvas.StrokeStyle.plain(colors.night) }
+        let ink = ui.canvas.StrokeStyle { width: EAR * 0.5, ..ui.canvas.StrokeStyle.plain(night) }
         c.arc(ui.canvas.Pt.new(cut_x, EAR), EAR * 1.25, 0.0, TAU, ink)
     }
 }
@@ -506,9 +526,11 @@ fn draw(s: State, mut v: ui.View<Msg>) -> Drawn {
     let target = shape(s)
     let w = v.spring("w", target.w, ui.motion.SETTLE)
     let h = v.spring("h", target.h, ui.motion.SETTLE)
-    let glass = s.look is .Glass
+    let blend = v.spring("look", if s.look is .Glass { 1.0 } else { 0.0 }, LOOK_FADE)
+    let ears = ear_alpha(blend)
     let frosted = is_frosted(s)
-    let radius: f32 = if frosted { GLASS_CORNER } else if s.open { 26.0 } else { 14.0 }
+    let plain_radius: f32 = if s.open { 26.0 } else { 14.0 }
+    let radius: f32 = if frosted { GLASS_CORNER } else { GLASS_CORNER + (plain_radius - GLASS_CORNER) * ears }
     let body_w: ui.Sizing = if frosted { .Fill } else { .Fixed { pt: w } }
     let body_h: ui.Sizing = if frosted { .Fill } else { .Fixed { pt: h } }
     let edge = v.style(ui.Style { pad: ui.Insets { top: if frosted { LIFT } else { 0.0 }, left: 0.0, right: 0.0, bottom: 0.0 } })
@@ -516,11 +538,11 @@ fn draw(s: State, mut v: ui.View<Msg>) -> Drawn {
         bg: .Some(s.colors.night), clip_children: true
         radii: .Some(ui.CornerRadii { bl: radius, br: radius })
         // A faint rim, as light catches the edge of glass.
-        border_w: if glass { 1.0 } else { 0.0 }, border: .Some(s.colors.mist.with_alpha(0.25))
+        border_w: if blend > 0.0 { 1.0 } else { 0.0 }, border: .Some(s.colors.mist.with_alpha(0.25 * blend))
     })
     let hovered = false
     v.row("edge", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Center, style: edge }) { mut v =>
-        if !glass { draw_ear(s.colors, mut v, "left ear", 0.0, h) }
+        if !frosted && ears > 0.0 { draw_ear(s.colors.night.with_alpha(s.colors.night.a * ears), mut v, "left ear", 0.0, h) }
         v.col("body", ui.Box { w: body_w, h: body_h, justify: if s.open { .Center } else { .End }, style: body }) { mut v =>
             if std.os.linux() {
                 // Only something that can be clicked notices the pointer.
@@ -529,7 +551,7 @@ fn draw(s: State, mut v: ui.View<Msg>) -> Drawn {
             }
             if s.open && !(s.picking is .No) { draw_picker(s, mut v) } else if s.open { draw_card(s, mut v) } else if is_greeting(s) { draw_greeting(s, mut v) } else { draw_pill(s, mut v) }
         }
-        if !glass { draw_ear(s.colors, mut v, "right ear", EAR, h) }
+        if !frosted && ears > 0.0 { draw_ear(s.colors.night.with_alpha(s.colors.night.a * ears), mut v, "right ear", EAR, h) }
     }
-    Drawn { size: ui.app.Size.new(w, h), hovered }
+    Drawn { size: ui.app.Size.new(w, h), hovered, blend }
 }
