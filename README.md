@@ -25,22 +25,73 @@ The button beside the card's `×` switches between two looks, and the choice is 
 
 The shortcut and the agent in the pill are kept there as well, for example `"shortcut": "Ctrl+Alt+B"` and `"agent": "Codex"`.
 
+## Install on Windows
+
+blotch runs on 64-bit Windows 10 and 11, on a processor with AVX2 (from about 2013 or later). There is no ready-made download for Windows yet, so it is built on your PC. The build tools take several gigabytes and are only needed for building.
+
+1. Install Git, LLVM and Microsoft's C++ build tools. In PowerShell:
+
+   ```powershell
+   winget install Git.Git
+   winget install LLVM.LLVM
+   winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+   ```
+
+2. Install Blood 0.0.22, the language blotch is written in:
+
+   ```powershell
+   Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1 -OutFile install-blood.ps1
+   powershell -ExecutionPolicy Bypass -File install-blood.ps1 -Version 0.0.22
+   ```
+
+3. Open a new PowerShell window, so that it finds the new programs. Then download blotch, build it and start it:
+
+   ```powershell
+   git clone https://github.com/syedukkashah/blotch
+   cd blotch
+   powershell -ExecutionPolicy Bypass -File build.ps1
+   .\blotch.exe
+   ```
+
+4. To start blotch with Windows, run this in the same folder:
+
+   ```powershell
+   $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Startup'))\blotch.lnk")
+   $link.TargetPath = "$PWD\blotch.exe"
+   $link.Save()
+   ```
+
+The first time it runs, blotch asks for a shortcut that shows and hides it. Keep the folder where it is: `blotch.exe` needs the `assets` folder beside it.
+
+- **Update:** quit blotch from its icon in the notification area, then run `git pull` and `build.ps1` again, and start it.
+- **Uninstall:** quit blotch, then delete the folder, `blotch.lnk` from the folder that `shell:startup` opens, and `%APPDATA%\blotch`, which holds the settings.
+
 ## Install on Linux
+
+blotch needs an x86-64 processor with AVX2 (from about 2013 or later), a Vulkan driver, and a system about as new as Ubuntu 24.04, Fedora 40 or Debian 13.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/syedukkashah/blotch/master/install.sh | sh
 ```
 
-Or from a clone, which builds it first and names any packages that are missing:
+This downloads the latest release into `~/.local/share/blotch`, starts it, and makes it start with the desktop. It does not need root.
+
+- **Shortcut:** let the desktop run `~/.local/bin/blotch --toggle`. On GNOME the installer offers to set that up.
+- **Sway and Hyprland:** they do not start programs by themselves, so the installer prints the line to add to their settings.
+- **Update:** run the same command again.
+- **Uninstall:** this keeps the settings in `~/.config/blotch`.
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/syedukkashah/blotch/master/install.sh | sh -s -- --uninstall
+  ```
+
+To build it yourself instead, clone it. The installer then builds blotch first, and names any packages that are missing. It asks for your password to put the graphics library into `/usr/local`:
 
 ```sh
 git clone https://github.com/syedukkashah/blotch && cd blotch && ./install.sh
 ```
 
-It needs an x86-64 processor with AVX2, a Vulkan driver, and a system about as new as Ubuntu 24.04, Fedora 40 or Debian 13. `install.sh --uninstall` removes it.
-
-- On KDE, Sway, Hyprland and other desktops with layer-shell, blotch is a panel between the wallpaper and the apps. On GNOME and on X11 it asks the window manager for the same place.
-- There is no notification-area icon on Linux. For a shortcut, let the desktop run `blotch --toggle`. On GNOME the installer offers to set that up.
+On KDE, Sway, Hyprland and other desktops with layer-shell, blotch is a panel between the wallpaper and the apps. On GNOME and on X11 it asks the window manager for the same place. There is no notification-area icon on Linux.
 
 ## Where the limits come from
 
@@ -58,21 +109,11 @@ blotch asks every three minutes. It needs no setup and no passwords: it uses the
 
 The endpoints are undocumented, so a change on their side can break them. An agent that is not found, not signed in, or used with an API key is left out. When a login has expired, the card says which app to open to renew it.
 
-## Build and run on Windows
+## Run the tests
 
-```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1
-.\blotch.exe
-```
+`blood test --engine native` on Windows, and `./build.sh test` on Linux.
 
-`build.ps1` expects Blood 0.0.22 and its build tools in `D:\blood-tools`, or in the folder named by `BLOOD_TOOLS`.
-
-To run the tests:
-
-```powershell
-. D:\blood-tools\env.ps1
-blood test --engine native
-```
+`build.ps1` can also use portable build tools: a folder with an `env.ps1` that sets them up, in `D:\blood-tools` or wherever `BLOOD_TOOLS` points. Run that `env.ps1` before the tests too.
 
 ## How it works
 
