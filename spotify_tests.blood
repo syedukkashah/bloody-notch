@@ -1,0 +1,25 @@
+namespace notch
+
+test "only Spotify's own program matches" {
+    assert is_spotify("C:\\Program Files\\WindowsApps\\SpotifyAB.SpotifyMusic_1\\Spotify.exe")
+    assert !is_spotify("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe")
+    assert !is_spotify("C:\\NotSpotify.exe")
+    assert !is_spotify("")
+}
+
+test "a playing title names the artist and track" {
+    assert next_player(7, "Daft Punk - One More Time - Remix", .None)
+        == Player { window: 7, playing: true, artist: "Daft Punk", title: "One More Time - Remix" }
+}
+
+test "a paused track stays known" {
+    let playing = next_player(7, "A - B", .None)
+    assert next_player(7, "Spotify Free", .Some(playing)) == Player { window: 7, playing: false, artist: "A", title: "B" }
+    assert next_player(7, "Spotify Premium", .None) == Player { window: 7, playing: false, artist: "", title: "" }
+}
+
+test "commands use Windows' media codes" {
+    assert Media.Next.code() == 11
+    assert Media.Previous.code() == 12
+    assert Media.PlayPause.code() == 14
+}

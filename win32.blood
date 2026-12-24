@@ -1,0 +1,13 @@
+/// The Windows calls the notch makes itself. `package.blood` lists the same symbols.
+namespace notch
+
+extern service Win32 {
+    fn find_window(parent: u64, after: u64, @ptr class: [u16], title: u64) -> u64 = "FindWindowExW";
+    fn window_text(window: u64, @ptr mut text: [u16], capacity: i32) -> i32 = "GetWindowTextW";
+    fn window_process(window: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId";
+    fn post_message(window: u64, message: u32, wparam: u64, lparam: i64) -> i32 = "PostMessageW";
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
+    fn process_path(process: u64, flags: u32, @ptr mut path: [u16], mut length: u32) -> i32 = "QueryFullProcessImageNameW";
+    fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    fn cursor_position(@ptr mut point: [i32]) -> i32 = "GetCursorPos";
+}

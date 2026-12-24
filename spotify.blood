@@ -1,0 +1,93 @@
+/// Controls the Spotify desktop app through its window, with no Spotify login.
+///
+/// Spotify titles its window `Artist - Track` while playing and `Spotify Premium` or similar
+/// otherwise, and it obeys the same window message that keyboard media keys produce.
+namespace notch
+
+/// A playback command. The codes are Windows' `APPCOMMAND_MEDIA_*` values.
+@derive(Copy, Eq, Show)
+pub enum Media {
+    Next
+    Previous
+    PlayPause
+}
+
+/// What Spotify is doing, as far as its window tells.
+@derive(Eq, Show)
+pub struct Player {
+    /// Handle of Spotify's main window.
+    window: u64
+    playing: bool
+    /// Last artist and title seen playing. Empty until something has played.
+    artist: str
+    title: str
+}
+
+const WM_APPCOMMAND: u32 = 0x319
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000
+/// Longest title or path read, in UTF-16 units.
+const TEXT_UNITS: u64 = 512
+
+fn Media.code(m: Media) -> i64 {
+    match m {
+        .Next => 11
+        .Previous => 12
+        .PlayPause => 14
+    }
+}
+
+/// Whether `path` is Spotify's program file.
+fn is_spotify(path: str) -> bool { std.text.ascii_lower_str(path).ends_with("\\spotify.exe") }
+
+/// Combines a fresh window title with what was known, so a paused track stays visible.
+fn next_player(window: u64, title: str, before: Option<Player>) -> Player {
+    let split: Option<u64> = try { .Some(title.find(" - ")?) } catch { std.NotFound { .. } => .None }
+    if split is .Some(i) {
+        let artist = title[0..i]
+        let track = title[i + 3..title.len()]
+        return Player { window, playing: true, artist: artist.clone(), title: track.clone() }
+    }
+    if before is .Some(p) {
+        Player { window, playing: false, artist: p.artist.clone(), title: p.title.clone() }
+    } else {
+        Player { window, playing: false, artist: "", title: "" }
+    }
+}
+
+priv fn owner_path(window: u64) -> str needs { Win32 } {
+    let pid: u32 = 0
+    let _ = Win32.window_process(window, mut pid)
+    let process = Win32.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if process == 0 { return "" }
+    let path: [u16; 512] = [0; 512]
+    let length = TEXT_UNITS.to_u32()
+    let ok = Win32.process_path(process, 0, mut path, mut length)
+    let _ = Win32.close_handle(process)
+    if ok == 0 { "" } else { std.utf16.utf16_to_utf8_lossy(path[0..length.to_u64()]) }
+}
+
+priv fn title_of(window: u64) -> str needs { Win32 } {
+    let text: [u16; 512] = [0; 512]
+    let length = Win32.window_text(window, mut text, TEXT_UNITS.to_i32())
+    if length <= 0 { "" } else { std.utf16.utf16_to_utf8_lossy(text[0..length.to_u64()]) }
+}
+
+/// Finds Spotify and reads what it is playing. `None` when it is not running.
+pub fn find_player(before: Option<Player>) -> Option<Player> needs { Win32 } {
+    // Spotify is built on Chromium, so its main window has Chromium's class.
+    let class = std.utf16.utf8_to_utf16("Chrome_WidgetWin_1\0")
+    let window: u64 = 0
+    loop {
+        window = Win32.find_window(0, window, class.view_of(), 0)
+        if window == 0 { return .None }
+        // Its helper windows have no title.
+        let title = title_of(window)
+        if title.len() > 0 && is_spotify(owner_path(window)) {
+            return .Some(next_player(window, title, before))
+        }
+    }
+}
+
+pub fn Player.send(p: Player, command: Media) needs { Win32 } {
+    let _ = Win32.post_message(p.window, WM_APPCOMMAND, p.window, command.code() << 16)
+}
