@@ -210,7 +210,6 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
     let focused: u64 = 0
     // The press that started this run may still be held as well.
     let deaf_until = std.sys.Clock.wall().ns / 1_000_000 + RELEASE_MS
-    let returns = false
     let tray = Tray {}
     let asked = changed_at(toggle_file)
     loop {
@@ -336,10 +335,7 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
                 match tray.ask(s.shortcut) {
                     .Toggle => { s.toggled = true }
                     .Pick => { s.picking = .Listening }
-                    .Quit => {
-                        returns = s.shortcut is .Some(_)
-                        break
-                    }
+                    .Quit => { break }
                     .Nothing => ()
                 }
             }
@@ -349,7 +345,8 @@ priv fn run_notch(assets: str, settings: str, toggle_file: str, usage: Mutex<[Us
     }
     if std.os.windows() { tray.remove() }
     let _ = Mutex.into_inner(move drawn)
-    returns
+    // However it was quit: from the card, the tray icon's menu or by closing the window.
+    s.shortcut is .Some(_)
 }
 
 /// The folder where programs keep their settings.
