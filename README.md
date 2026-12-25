@@ -8,6 +8,10 @@ Created in [T3 Code](https://t3.codes).
 
 A desktop notch written in [Blood](https://github.com/anomalyco/blood), for the top of a Windows or Linux screen.
 
+[![blotch showing agent limits, controlling Spotify and matching three wallpapers](docs/demo.webp)](docs/demo.mp4)
+
+Click it for the [full-size video](docs/demo.mp4).
+
 - It finds the AI agents you are signed in to by itself, and shows how much of their limits is used: Claude, Codex, Gemini, Cursor, Grok Bot, Grok and Muse.
 - The pill shows one agent. Hover to see its limits and when they reset, and click another agent's icon to switch to it. The ring around each icon fills with its tightest limit, and turns red near the end.
 - While Spotify is open, the card also shows the song and its cover, with previous, play/pause and next buttons.
